@@ -915,7 +915,8 @@ export const register: Register = on => {
             agentId,
             description: e.description,
             type: e.subagentType,
-            prompt: e.prompt,
+            // The start of the task is all that is ever shown or sent.
+            prompt: e.prompt.slice(0, 2000),
             name: e.name,
             parentId: e.parentAgentId,
             cwd: e.cwd,

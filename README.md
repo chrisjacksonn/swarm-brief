@@ -212,8 +212,10 @@ four agents that found the same thing into one line, and writing "unclear"
 for an empty result; one final brief after the swarm ended; the token footer;
 `/swarm` answering while Claude was busy; `/swarm <agent>`; `/swarm ask`
 waking a finished agent; the Caught up button by mouse click; a workflow's two
-agents being counted; a hot reload mid-session. In a 100 column terminal the
-pane did not open by itself, and `/swarm` placed it above the prompt.
+agents being counted; the mod reloading mid-session after an edit and keeping
+its agents, look marks and token totals. In a 100 column terminal the pane did
+not open by itself, and `/swarm` placed it above the prompt. Both install
+routes below were run in a throwaway config folder, not in the real one.
 
 **Not verified.**
 
@@ -224,11 +226,13 @@ pane did not open by itself, and `/swarm` placed it above the prompt.
 - The stalled and failed checks in a live session. Both are covered by tests
   only: a real stall takes five idle minutes, and I had no way to make an
   agent fail on demand.
+- A question an agent puts to you (AskUserQuestion) or a plan waiting for
+  approval showing under NEEDS YOU. Permission prompts were seen live; these
+  two are covered by tests only.
 - Whether a workflow agent can be sent a message with `/swarm ask`.
 - Anything outside the terminal (the desktop app, VS Code, mobile). The pane
   is drawn through the same hook on every surface and the tests mount it on
   all four, but only the terminal was looked at.
-- The GitHub install line on a second machine.
 
 **Only you can check, by looking at your own screen.**
 
