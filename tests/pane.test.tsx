@@ -160,7 +160,7 @@ for (const surface of SURFACES) {
 
       expect(await propsOf('NEEDS YOU')).toMatchObject({ weight: 'bold', color: 'warning' })
       expect(await propsOf('LOOKS WRONG')).toMatchObject({ weight: 'bold', color: 'error' })
-      expect(await propsOf('SINCE YOU LAST LOOKED')).toMatchObject({ weight: 'bold' })
+      expect(await propsOf('SINCE YOU LAST LOOKED')).toMatchObject({ weight: 'bold', color: 'success' })
       expect(await propsOf(/^api-tests$/)).toMatchObject({ weight: 'bold' })
       expect(await propsOf(/^api-tests: /)).toMatchObject({ maxLines: 2 })
       expect(await propsOf('Written part is')).toMatchObject({ dimColor: true, color: 'warning' })

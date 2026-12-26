@@ -41,7 +41,9 @@ export function drawPane(
     </Text>
   )
   const sinceTitle = (
-    <Text weight="bold">{headed(brief.sinceTitle.toUpperCase(), brief.moreSince)}</Text>
+    <Text weight="bold" color="success">
+      {headed(brief.sinceTitle.toUpperCase(), brief.moreSince)}
+    </Text>
   )
 
   return (
