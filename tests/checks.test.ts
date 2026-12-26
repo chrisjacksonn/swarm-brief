@@ -1,0 +1,793 @@
+import { describe, expect, test } from 'claude-code/testing'
+
+import type { Agent, Call, Limits } from '../types'
+
+import { clashing, ended, findProblems, looping, stalled } from '../hooks/checks'
+import { hash, resolvePath } from '../hooks/text'
+
+const LIMITS: Limits = {
+  stallMinutes: 5,
+  loopSameCalls: 4,
+  loopFailStreak: 3,
+  needsYouAfterSeconds: 10,
+  autoOpenAgents: 4,
+  writeEverySeconds: 60,
+  newSwarmAfterIdleMinutes: 30,
+  tickSeconds: 5,
+  trimTask: 200,
+  trimMessage: 400,
+  trimResult: 1200,
+  maxAgentsPerWrite: 12,
+  model: 'haiku',
+  maxOutputTokens: 700,
+  modelTimeoutSeconds: 45,
+}
+
+const MINUTE = 60_000
+// Any fixed moment will do: the checks never read a clock.
+const NOW = 1000 * MINUTE
+const ID = 'a1b2c3d4e5f60718'
+
+/** A healthy agent: running, and active just now. */
+function agent(over: Partial<Agent> = {}): Agent {
+  return {
+    id: ID,
+    description: 'Scan the dependencies',
+    type: 'general-purpose',
+    isListed: true,
+    isWorkflow: false,
+    state: 'running',
+    startedAt: NOW - 30 * MINUTE,
+    lastActivityAt: NOW,
+    tokenCount: 0,
+    running: [],
+    recent: [],
+    edited: {},
+    asks: [],
+    swarm: 1,
+    ...over,
+  }
+}
+
+/** A finished call that worked: `npm test auth.spec` unless told otherwise. */
+function call(over: Partial<Call> = {}): Call {
+  const tool = over.tool ?? 'Bash'
+  const summary = over.summary ?? 'npm test auth.spec'
+
+  return {
+    id: 'call-1',
+    tool,
+    // Stands in for the tool plus its whole input: equal means the same call.
+    sig: `${tool} ${summary}`,
+    summary,
+    startedAt: NOW - 2 * MINUTE,
+    endedAt: NOW - MINUTE,
+    failed: false,
+    ...over,
+  }
+}
+
+/** The same call while it is still in flight: no end and no result yet. */
+function inFlight(over: Partial<Call> = {}): Call {
+  const made = call(over)
+
+  delete made.endedAt
+  delete made.failed
+
+  return made
+}
+
+/**
+ * A call history as the tracker holds it: the calls in the order given, ten
+ * seconds apart, the finished ones in `recent` and the rest in `running`.
+ */
+function history(...made: Call[]): Pick<Agent, 'recent' | 'running'> {
+  const timed = made.map((one, index) => {
+    const startedAt = NOW - 20 * MINUTE + index * 10_000
+    const placed: Call = { ...one, id: `call-${index + 1}`, startedAt }
+
+    if (one.endedAt !== undefined) {
+      placed.endedAt = startedAt + 5000
+    }
+
+    return placed
+  })
+
+  return {
+    recent: timed.filter(one => one.endedAt !== undefined),
+    running: timed.filter(one => one.endedAt === undefined),
+  }
+}
+
+describe('stalled', () => {
+  test('triggers at exactly the limit', () => {
+    const quiet = agent({ lastActivityAt: NOW - 5 * MINUTE })
+
+    expect(stalled(quiet, LIMITS, NOW)).toEqual({
+      key: `stalled:${ID}`,
+      kind: 'stalled',
+      agentIds: [ID],
+      evidence: 'quiet for 5m with no tool running',
+    })
+  })
+
+  test('does not trigger one second before the limit', () => {
+    const quiet = agent({ lastActivityAt: NOW - 5 * MINUTE + 1000 })
+
+    expect(stalled(quiet, LIMITS, NOW)).toBeNull()
+  })
+
+  test('a long test run is not stalled: `npm test` 12 minutes in flight', () => {
+    const began = NOW - 12 * MINUTE
+    const testing = agent({
+      lastActivityAt: began,
+      running: [inFlight({ summary: 'npm test', startedAt: began })],
+    })
+
+    expect(stalled(testing, LIMITS, NOW)).toBeNull()
+
+    // The call in flight is all that sets it apart from a stalled agent.
+    expect(stalled({ ...testing, running: [] }, LIMITS, NOW)?.evidence).toBe('quiet for 12m with no tool running')
+  })
+
+  test('only a running agent can be stalled: not a waiting, idle, pending or ended one', () => {
+    const lastActivityAt = NOW - 30 * MINUTE
+
+    for (const state of ['waiting', 'idle', 'pending', 'completed', 'failed', 'killed'] as const) {
+      expect(stalled(agent({ state, lastActivityAt }), LIMITS, NOW)).toBeNull()
+    }
+
+    expect(stalled(agent({ state: 'running', lastActivityAt }), LIMITS, NOW)?.kind).toBe('stalled')
+  })
+
+  test('an agent with an open ask is waiting on the person, not stalled', () => {
+    const lastActivityAt = NOW - 20 * MINUTE
+    const asks = [{ id: 'call-9', what: 'wants to run git push', since: lastActivityAt }]
+
+    expect(stalled(agent({ lastActivityAt, asks }), LIMITS, NOW)).toBeNull()
+    expect(stalled(agent({ lastActivityAt }), LIMITS, NOW)?.kind).toBe('stalled')
+  })
+
+  test('the evidence says how many minutes it has been quiet', () => {
+    const quiet = agent({ lastActivityAt: NOW - 7 * MINUTE - 30_000 })
+
+    expect(stalled(quiet, LIMITS, NOW)?.evidence).toBe('quiet for 7m with no tool running')
+  })
+
+  test('an unlisted agent carries the workflow note', () => {
+    const quiet = agent({ isListed: false, isWorkflow: true, lastActivityAt: NOW - 7 * MINUTE })
+
+    expect(stalled(quiet, LIMITS, NOW)?.evidence).toBe(
+      'quiet for 7m with no tool running (a workflow agent: its end may go unreported)',
+    )
+  })
+
+  test('a different stallMinutes is respected', () => {
+    const twoMinutes = agent({ lastActivityAt: NOW - 2 * MINUTE })
+    const sevenMinutes = agent({ lastActivityAt: NOW - 7 * MINUTE })
+
+    expect(stalled(twoMinutes, LIMITS, NOW)).toBeNull()
+    expect(stalled(twoMinutes, { ...LIMITS, stallMinutes: 2 }, NOW)?.evidence).toBe('quiet for 2m with no tool running')
+
+    expect(stalled(sevenMinutes, LIMITS, NOW)?.kind).toBe('stalled')
+    expect(stalled(sevenMinutes, { ...LIMITS, stallMinutes: 10 }, NOW)).toBeNull()
+  })
+})
+
+describe('looping', () => {
+  // `npm test auth.spec` passing and failing: the same call with two outcomes.
+  const pass = call()
+  const fail = call({ failed: true })
+  const status = call({ summary: 'git status' })
+  const lintFail = call({ summary: 'npm run lint', failed: true })
+  const read = call({ tool: 'Read', summary: 'read src/auth.ts' })
+  const edit = call({ tool: 'Edit', summary: 'edit src/auth.ts', edits: '/repo/src/auth.ts' })
+
+  // Each rule on its own, with the other one out of reach.
+  const FAILS_ONLY: Limits = { ...LIMITS, loopSameCalls: 1000 }
+  const REPEATS_ONLY: Limits = { ...LIMITS, loopFailStreak: 1000 }
+
+  test('the same call 4 times is a loop', () => {
+    const found = looping(agent(history(pass, pass, pass, pass)), LIMITS)
+
+    expect(found).toEqual({
+      key: `looping:${ID}:${hash(pass.sig)}`,
+      kind: 'looping',
+      agentIds: [ID],
+      evidence: 'made the same call 4 times: `npm test auth.spec`',
+    })
+  })
+
+  test('the same call 3 times is not', () => {
+    expect(looping(agent(history(pass, pass, pass)), LIMITS)).toBeNull()
+  })
+
+  test('a call still running counts as a call', () => {
+    const found = looping(agent(history(pass, pass, pass, inFlight())), LIMITS)
+
+    expect(found?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
+  })
+
+  test('test, test, edit, test, test is normal work, not a loop', () => {
+    expect(looping(agent(history(pass, pass, edit, pass, pass)), LIMITS)).toBeNull()
+  })
+
+  test('a failed edit in between changed nothing, so it is still a loop', () => {
+    const editFail = call({ ...edit, failed: true })
+    const found = looping(agent(history(pass, pass, editFail, pass, pass)), LIMITS)
+
+    expect(found?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
+  })
+
+  test('an edit still in flight has changed nothing yet either', () => {
+    const found = looping(agent(history(pass, pass, inFlight(edit), pass, pass)), LIMITS)
+
+    expect(found?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
+  })
+
+  test('the same edit made 4 times is itself a loop', () => {
+    const found = looping(agent(history(edit, edit, edit, edit)), LIMITS)
+
+    expect(found?.evidence).toBe('made the same call 4 times: `edit src/auth.ts`')
+  })
+
+  test('the same tool with 4 different inputs is not a loop', () => {
+    const made = history(
+      call({ summary: 'npm test auth.spec' }),
+      call({ summary: 'npm test api.spec' }),
+      call({ summary: 'npm test db.spec' }),
+      call({ summary: 'npm test ui.spec' }),
+    )
+
+    expect(looping(agent(made), LIMITS)).toBeNull()
+  })
+
+  test('the same call failing 3 times in a row is a loop, and the evidence says so', () => {
+    const found = looping(agent(history(fail, fail, fail)), LIMITS)
+
+    expect(found).toEqual({
+      key: `looping:${ID}:${hash(fail.sig)}`,
+      kind: 'looping',
+      agentIds: [ID],
+      evidence: '`npm test auth.spec` failed 3 times in a row',
+    })
+  })
+
+  test('fail, fail, success, fail is not 3 in a row', () => {
+    const made = history(fail, fail, pass, fail)
+
+    // It is the same call 4 times, which is the other rule's business.
+    expect(looping(agent(made), FAILS_ONLY)).toBeNull()
+    expect(looping(agent(made), LIMITS)?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
+  })
+
+  test('three different commands each failing once is not a loop', () => {
+    const buildFail = call({ summary: 'npm run build', failed: true })
+
+    expect(looping(agent(history(fail, lintFail, buildFail)), LIMITS)).toBeNull()
+  })
+
+  test('failures of one call are still in a row with other calls between them', () => {
+    const found = looping(agent(history(fail, read, fail, status, fail)), LIMITS)
+
+    expect(found?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
+  })
+
+  test('an edit between the failures does not end the streak: only that call working does', () => {
+    const found = looping(agent(history(fail, edit, fail, edit, fail)), LIMITS)
+
+    expect(found?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
+  })
+
+  test('a call still running is not counted as a failure', () => {
+    expect(looping(agent(history(fail, fail, inFlight())), LIMITS)).toBeNull()
+  })
+
+  test('a call still running does not end a streak of failures either', () => {
+    const found = looping(agent(history(fail, fail, fail, inFlight())), FAILS_ONLY)
+
+    expect(found?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
+  })
+
+  test('a finished call with no failure on record is one that worked', () => {
+    const ran = { ...inFlight(), endedAt: NOW - MINUTE }
+    const editRan = { ...inFlight(edit), endedAt: NOW - MINUTE }
+
+    expect(looping(agent(history(ran, ran, ran)), LIMITS)).toBeNull()
+    expect(looping(agent(history(ran, ran, editRan, ran, ran)), LIMITS)).toBeNull()
+  })
+
+  test('an ended agent does not loop', () => {
+    const made = history(fail, fail, fail, fail)
+
+    for (const state of ['completed', 'failed', 'killed'] as const) {
+      expect(looping(agent({ state, ...made }), LIMITS)).toBeNull()
+    }
+
+    expect(looping(agent({ state: 'running', ...made }), LIMITS)?.kind).toBe('looping')
+  })
+
+  test('the fail streak wins when both rules fire', () => {
+    const oneCall = looping(agent(history(fail, fail, fail, fail)), LIMITS)
+
+    expect(oneCall?.evidence).toBe('`npm test auth.spec` failed 4 times in a row')
+
+    // Two calls now: one repeated 4 times, another failing 3 times in a row.
+    const made = history(status, status, status, status, fail, fail, fail)
+    const twoCalls = looping(agent(made), LIMITS)
+
+    expect(looping(agent(made), REPEATS_ONLY)?.evidence).toBe('made the same call 4 times: `git status`')
+    expect(twoCalls?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
+    expect(twoCalls?.key).toBe(`looping:${ID}:${hash(fail.sig)}`)
+  })
+
+  test('of two repeated calls the one made more often is reported, then the one made last', () => {
+    const more = looping(agent(history(pass, pass, pass, pass, pass, status, status, status, status)), LIMITS)
+    const level = looping(agent(history(pass, status, pass, status, pass, status, pass, status)), LIMITS)
+
+    expect(more?.evidence).toBe('made the same call 5 times: `npm test auth.spec`')
+    expect(level?.evidence).toBe('made the same call 4 times: `git status`')
+  })
+
+  test('of two failing calls the longer streak is reported, then the one that failed last', () => {
+    const longer = looping(agent(history(fail, fail, fail, fail, lintFail, lintFail, lintFail)), FAILS_ONLY)
+    const level = looping(agent(history(fail, lintFail, fail, lintFail, fail, lintFail)), FAILS_ONLY)
+
+    expect(longer?.evidence).toBe('`npm test auth.spec` failed 4 times in a row')
+    expect(level?.evidence).toBe('`npm run lint` failed 3 times in a row')
+  })
+
+  test('calls are judged in the order they started, whatever order the lists hold them in', () => {
+    // The passing run started first but is listed last, as if it finished last.
+    const recent = [
+      call({ id: 'call-2', failed: true, startedAt: NOW - 8 * MINUTE }),
+      call({ id: 'call-3', failed: true, startedAt: NOW - 7 * MINUTE }),
+      call({ id: 'call-4', failed: true, startedAt: NOW - 6 * MINUTE }),
+      call({ id: 'call-1', startedAt: NOW - 9 * MINUTE }),
+    ]
+
+    expect(looping(agent({ recent }), LIMITS)?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
+  })
+
+  test('calls that started together keep the order the tracker lists them in', () => {
+    const together = NOW - 5 * MINUTE
+    const recent = [
+      call({ id: 'call-1', failed: true, startedAt: together }),
+      call({ id: 'call-2', failed: true, startedAt: together }),
+      call({ id: 'call-3', startedAt: together }),
+      call({ id: 'call-4', failed: true, startedAt: together }),
+    ]
+
+    expect(looping(agent({ recent }), FAILS_ONLY)).toBeNull()
+  })
+
+  test('of calls that started together, the finished ones come before the ones still running', () => {
+    const together = NOW - 5 * MINUTE
+    const made = agent({
+      recent: [
+        call({ ...edit, id: 'call-1', startedAt: together }),
+        call({ id: 'call-3', startedAt: together + 1000 }),
+        call({ id: 'call-4', startedAt: together + 2000 }),
+        call({ id: 'call-5', startedAt: together + 3000 }),
+      ],
+      running: [inFlight({ id: 'call-2', startedAt: together })],
+    })
+
+    // The edit, then 4 runs. The other way round the edit would set the first run aside.
+    expect(looping(made, LIMITS)?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
+  })
+
+  test('loopSameCalls: 2 is respected', () => {
+    const twice = agent(history(pass, pass))
+
+    expect(looping(twice, LIMITS)).toBeNull()
+    expect(looping(twice, { ...LIMITS, loopSameCalls: 2 })?.evidence).toBe(
+      'made the same call 2 times: `npm test auth.spec`',
+    )
+  })
+
+  test('loopFailStreak: 2 is respected', () => {
+    const twice = agent(history(fail, fail))
+
+    expect(looping(twice, LIMITS)).toBeNull()
+    expect(looping(twice, { ...LIMITS, loopFailStreak: 2 })?.evidence).toBe(
+      '`npm test auth.spec` failed 2 times in a row',
+    )
+  })
+
+  test('the key is stable for one loop and differs for a different call', () => {
+    const first = looping(agent(history(pass, pass, pass, pass)), LIMITS)
+    const again = looping(agent(history(pass, pass, pass, pass)), LIMITS)
+    const goesOn = looping(agent(history(pass, pass, pass, pass, pass)), LIMITS)
+    const nowFailing = looping(agent(history(pass, pass, pass, pass, fail, fail, fail)), LIMITS)
+    const otherCall = looping(agent(history(status, status, status, status)), LIMITS)
+    const otherAgent = looping(agent({ id: 'b2c3d4e5f6071829', ...history(pass, pass, pass, pass) }), LIMITS)
+
+    expect(first?.key).toBe(`looping:${ID}:${hash(pass.sig)}`)
+    expect(again?.key).toBe(first?.key)
+
+    // The loop going on, or turning into failures, is still the one problem.
+    expect(goesOn?.evidence).toBe('made the same call 5 times: `npm test auth.spec`')
+    expect(goesOn?.key).toBe(first?.key)
+    expect(nowFailing?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
+    expect(nowFailing?.key).toBe(first?.key)
+
+    expect(otherCall?.key).toBe(`looping:${ID}:${hash(status.sig)}`)
+    expect(otherCall?.key).not.toBe(first?.key)
+    expect(otherAgent?.key).toBe(`looping:b2c3d4e5f6071829:${hash(pass.sig)}`)
+  })
+})
+
+describe('clashing', () => {
+  const file = '/repo/src/auth.ts'
+  const editFile = { tool: 'Edit', summary: 'edit src/auth.ts', edits: file }
+
+  const authFix = agent({ id: 'aaa111', name: 'auth-fix', cwd: '/repo', edited: { [file]: NOW - 2 * MINUTE } })
+  const apiDocs = agent({ id: 'bbb222', name: 'api-docs', cwd: '/repo', edited: { [file]: NOW - MINUTE } })
+  const cleanup = agent({ id: 'ccc333', name: 'cleanup', cwd: '/repo', edited: { [file]: NOW } })
+
+  test('two running agents that edited the same file give one problem naming both', () => {
+    expect(clashing([authFix, apiDocs])).toEqual([
+      {
+        key: `clashing:${hash(file)}:aaa111+bbb222`,
+        kind: 'clashing',
+        agentIds: ['aaa111', 'bbb222'],
+        evidence: 'both edited src/auth.ts',
+      },
+    ])
+  })
+
+  test('the same file in two worktrees does not clash', () => {
+    const one = '/repo/.claude/worktrees/auth-fix'
+    const two = '/repo/.claude/worktrees/api-docs'
+    const inOne = agent({ id: 'aaa111', cwd: one, edited: { [resolvePath('src/auth.ts', one)]: NOW } })
+    const inTwo = agent({ id: 'bbb222', cwd: two, edited: { [resolvePath('src/auth.ts', two)]: NOW } })
+    const alsoInOne = agent({ id: 'bbb222', cwd: one, edited: { [resolvePath('src/auth.ts', one)]: NOW } })
+
+    expect(clashing([inOne, inTwo])).toEqual([])
+
+    // The checkout is all that differs: side by side in one worktree they do clash.
+    expect(clashing([inOne, alsoInOne])).toHaveLength(1)
+  })
+
+  test('an edit in flight in another worktree does not clash either', () => {
+    const elsewhere = '/repo/.claude/worktrees/api-docs'
+    const editing = agent({
+      id: 'bbb222',
+      cwd: elsewhere,
+      running: [inFlight({ ...editFile, edits: resolvePath('src/auth.ts', elsewhere) })],
+    })
+
+    expect(clashing([authFix, editing])).toEqual([])
+  })
+
+  test('an agent that has ended does not clash', () => {
+    for (const state of ['completed', 'failed', 'killed'] as const) {
+      expect(clashing([authFix, { ...apiDocs, state }])).toEqual([])
+    }
+  })
+
+  test('an agent that is waiting, idle or pending still holds what it edited', () => {
+    for (const state of ['waiting', 'idle', 'pending'] as const) {
+      expect(clashing([authFix, { ...apiDocs, state }])).toHaveLength(1)
+    }
+  })
+
+  test('two agents that only read the file do not clash', () => {
+    const read = { tool: 'Read', summary: 'read src/auth.ts' }
+    const reader = agent({ id: 'aaa111', cwd: '/repo', recent: [call(read)] })
+    const reading = agent({ id: 'bbb222', cwd: '/repo', recent: [call(read)], running: [inFlight(read)] })
+
+    expect(clashing([reader, reading])).toEqual([])
+    expect(clashing([authFix, reading])).toEqual([])
+  })
+
+  test('an edit that failed holds nothing', () => {
+    const tried = agent({ id: 'bbb222', cwd: '/repo', recent: [call({ ...editFile, failed: true })] })
+
+    expect(clashing([authFix, tried])).toEqual([])
+  })
+
+  test('a running edit on a file another agent already edited is a clash', () => {
+    const editing = agent({ id: 'bbb222', cwd: '/repo', running: [inFlight(editFile)] })
+
+    expect(clashing([authFix, editing])).toEqual([
+      {
+        key: `clashing:${hash(file)}:aaa111+bbb222`,
+        kind: 'clashing',
+        agentIds: ['aaa111', 'bbb222'],
+        evidence: 'both edited src/auth.ts',
+      },
+    ])
+  })
+
+  test('one agent editing a file again does not clash with itself', () => {
+    const again = agent({ ...authFix, running: [inFlight(editFile)] })
+
+    expect(clashing([again])).toEqual([])
+    expect(clashing([again, apiDocs])[0]?.agentIds).toEqual(['aaa111', 'bbb222'])
+  })
+
+  test('three agents on one file give one problem with three sorted ids', () => {
+    expect(clashing([cleanup, authFix, apiDocs])).toEqual([
+      {
+        key: `clashing:${hash(file)}:aaa111+bbb222+ccc333`,
+        kind: 'clashing',
+        agentIds: ['aaa111', 'bbb222', 'ccc333'],
+        evidence: '3 agents edited src/auth.ts',
+      },
+    ])
+  })
+
+  test('two clashing files give two problems, ordered by path', () => {
+    const other = '/repo/src/api.ts'
+    const first = agent({ id: 'aaa111', cwd: '/repo', edited: { [file]: NOW, [other]: NOW } })
+    const second = agent({ id: 'bbb222', cwd: '/repo', edited: { [file]: NOW, [other]: NOW } })
+
+    expect(clashing([first, second]).map(problem => problem.evidence)).toEqual([
+      'both edited src/api.ts',
+      'both edited src/auth.ts',
+    ])
+    expect(clashing([first, second]).map(problem => problem.key)).toEqual([
+      `clashing:${hash(other)}:aaa111+bbb222`,
+      `clashing:${hash(file)}:aaa111+bbb222`,
+    ])
+  })
+
+  test('only the shared file is reported, and only for the agents that share it', () => {
+    const own = '/repo/src/session.ts'
+    const busy = agent({ ...authFix, edited: { [file]: NOW, [own]: NOW } })
+    const apart = agent({ id: 'ccc333', cwd: '/repo', edited: { '/repo/docs/api.md': NOW } })
+
+    expect(clashing([busy, apiDocs, apart]).map(problem => problem.agentIds)).toEqual([['aaa111', 'bbb222']])
+  })
+
+  test('the problem is the same whatever order the agents come in', () => {
+    expect(clashing([apiDocs, authFix])).toEqual(clashing([authFix, apiDocs]))
+    expect(clashing([apiDocs, authFix])[0]?.key).toBe(`clashing:${hash(file)}:aaa111+bbb222`)
+  })
+
+  test('the file is shown from the folder of the first agent by id, else by its last parts', () => {
+    const inPackage = '/repo/packages/web/src/app.ts'
+    const web = agent({ id: 'aaa111', cwd: '/repo/packages/web', edited: { [inPackage]: NOW } })
+    const root = agent({ id: 'bbb222', cwd: '/repo', edited: { [inPackage]: NOW } })
+
+    expect(clashing([root, web])[0]?.evidence).toBe('both edited src/app.ts')
+
+    const outside = '/etc/shared/config/settings.json'
+    const one = agent({ id: 'aaa111', cwd: '/repo', edited: { [outside]: NOW } })
+    const two = agent({ id: 'bbb222', cwd: '/repo', edited: { [outside]: NOW } })
+
+    expect(clashing([one, two])[0]?.evidence).toBe('both edited .../shared/config/settings.json')
+  })
+})
+
+describe('ended', () => {
+  test('a failed agent gives the first line of its answer', () => {
+    const failed = agent({
+      state: 'failed',
+      endReason: 'answer',
+      answer: '\n## Could not reach the registry\n\nTried three mirrors.',
+    })
+
+    expect(ended(failed)).toEqual({
+      key: `failed:${ID}`,
+      kind: 'failed',
+      agentIds: [ID],
+      evidence: 'Could not reach the registry',
+    })
+  })
+
+  test('a long first line is cut to 100 characters', () => {
+    const failed = agent({ state: 'failed', answer: 'x'.repeat(300) })
+
+    expect(Array.from(ended(failed)?.evidence ?? '')).toHaveLength(100)
+  })
+
+  test('a failed agent with no answer says what ended it', () => {
+    expect(ended(agent({ state: 'failed', endReason: 'error' }))?.evidence).toBe('on an API error')
+    expect(ended(agent({ state: 'failed', endReason: 'refusal' }))?.evidence).toBe('the model refused')
+    expect(ended(agent({ state: 'failed', endReason: 'aborted' }))?.evidence).toBe('with no message')
+    expect(ended(agent({ state: 'failed' }))?.evidence).toBe('with no message')
+
+    // An answer that says nothing is no answer.
+    expect(ended(agent({ state: 'failed', endReason: 'error', answer: ' \n\n' }))?.evidence).toBe('on an API error')
+  })
+
+  test('a killed agent is reported as stopped, with the time it worked', () => {
+    const killed = agent({ state: 'killed', startedAt: NOW - 12 * MINUTE, endedAt: NOW })
+
+    expect(ended(killed)).toEqual({
+      key: `stopped:${ID}`,
+      kind: 'stopped',
+      agentIds: [ID],
+      evidence: 'after 12m of work',
+    })
+  })
+
+  test('a killed agent with no known end was stopped before it finished', () => {
+    expect(ended(agent({ state: 'killed' }))?.evidence).toBe('before it finished')
+  })
+
+  test('completed and running agents are no problem, nor are waiting, idle or pending ones', () => {
+    for (const state of ['completed', 'running', 'waiting', 'idle', 'pending'] as const) {
+      expect(ended(agent({ state, endReason: 'error', answer: 'It broke.' }))).toBeNull()
+    }
+  })
+})
+
+describe('findProblems', () => {
+  const file = '/repo/src/auth.ts'
+  const fail = call({ failed: true })
+
+  // Not in the order the problems are listed in, on purpose.
+  const swarm = [
+    agent({ id: 'id-loop', name: 'auth-fix', ...history(fail, fail, fail) }),
+    agent({ id: 'id-quiet', name: 'api-docs', lastActivityAt: NOW - 7 * MINUTE }),
+    agent({
+      id: 'id-killed',
+      name: 'old-scan',
+      state: 'killed',
+      startedAt: NOW - 20 * MINUTE,
+      endedAt: NOW - 8 * MINUTE,
+    }),
+    agent({ id: 'id-failed', name: 'dep-scan', state: 'failed', endReason: 'error' }),
+    agent({ id: 'id-edit-2', name: 'ui-pass', cwd: '/repo', edited: { [file]: NOW } }),
+    agent({ id: 'id-edit-1', name: 'css-pass', cwd: '/repo', edited: { [file]: NOW } }),
+    agent({ id: 'id-fine', name: 'reader', ...history(call({ tool: 'Read', summary: 'read src/auth.ts' })) }),
+    agent({ id: 'id-done', name: 'changelog', state: 'completed', endReason: 'answer', answer: 'All written.' }),
+  ]
+
+  test('a mixed swarm gives each problem once, in the order failed, stopped, stalled, looping, clashing', () => {
+    expect(findProblems(swarm, LIMITS, NOW)).toEqual([
+      { key: 'failed:id-failed', kind: 'failed', agentIds: ['id-failed'], evidence: 'on an API error' },
+      { key: 'stopped:id-killed', kind: 'stopped', agentIds: ['id-killed'], evidence: 'after 12m of work' },
+      {
+        key: 'stalled:id-quiet',
+        kind: 'stalled',
+        agentIds: ['id-quiet'],
+        evidence: 'quiet for 7m with no tool running',
+      },
+      {
+        key: `looping:id-loop:${hash(fail.sig)}`,
+        kind: 'looping',
+        agentIds: ['id-loop'],
+        evidence: '`npm test auth.spec` failed 3 times in a row',
+      },
+      {
+        key: `clashing:${hash(file)}:id-edit-1+id-edit-2`,
+        kind: 'clashing',
+        agentIds: ['id-edit-1', 'id-edit-2'],
+        evidence: 'both edited src/auth.ts',
+      },
+    ])
+  })
+
+  test('every key is unique, and the same swarm gives the same keys again', () => {
+    const keys = findProblems(swarm, LIMITS, NOW).map(problem => problem.key)
+
+    expect(keys).toHaveLength(5)
+    expect(Array.from(new Set(keys))).toHaveLength(5)
+    expect(findProblems(swarm, LIMITS, NOW).map(problem => problem.key)).toEqual(keys)
+  })
+
+  test('a problem keeps its key while its evidence moves on', () => {
+    const later = findProblems(swarm, LIMITS, NOW + 3 * MINUTE)
+
+    expect(later.map(problem => problem.key)).toEqual(findProblems(swarm, LIMITS, NOW).map(problem => problem.key))
+    expect(later[2]?.evidence).toBe('quiet for 10m with no tool running')
+  })
+
+  test('no evidence holds the id or the name of an agent', () => {
+    const evidence = findProblems(swarm, LIMITS, NOW).map(problem => problem.evidence)
+
+    expect(evidence).toHaveLength(5)
+
+    for (const told of evidence) {
+      for (const one of swarm) {
+        expect(told).not.toContain(one.id)
+        expect(told).not.toContain(one.name ?? one.id)
+      }
+    }
+  })
+
+  test('within a kind the problems keep the order the agents came in', () => {
+    const agents = [
+      agent({ id: 'zzz', lastActivityAt: NOW - 9 * MINUTE }),
+      agent({ id: 'mmm', state: 'failed' }),
+      agent({ id: 'aaa', lastActivityAt: NOW - 6 * MINUTE }),
+      agent({ id: 'bbb', state: 'failed' }),
+    ]
+
+    expect(findProblems(agents, LIMITS, NOW).map(problem => problem.key)).toEqual([
+      'failed:mmm',
+      'failed:bbb',
+      'stalled:zzz',
+      'stalled:aaa',
+    ])
+  })
+
+  test('one agent can have two problems: it looped, then went quiet', () => {
+    const pass = call()
+    const stuck = agent({ ...history(pass, pass, pass, pass), lastActivityAt: NOW - 7 * MINUTE })
+
+    expect(findProblems([stuck], LIMITS, NOW).map(problem => problem.kind)).toEqual(['stalled', 'looping'])
+  })
+
+  test('the limits it is given are the ones it checks against', () => {
+    const pass = call()
+    const agents = [
+      agent({ id: 'id-quiet', lastActivityAt: NOW - 2 * MINUTE }),
+      agent({ id: 'id-twice', ...history(pass, pass) }),
+    ]
+    const strict: Limits = { ...LIMITS, stallMinutes: 2, loopSameCalls: 2 }
+
+    expect(findProblems(agents, LIMITS, NOW)).toEqual([])
+    expect(findProblems(agents, strict, NOW).map(problem => problem.kind)).toEqual(['stalled', 'looping'])
+  })
+
+  test('a healthy swarm has no problems', () => {
+    const one = '/repo/.claude/worktrees/one'
+    const two = '/repo/.claude/worktrees/two'
+    const pass = call()
+    const fix = call({ tool: 'Edit', summary: 'edit src/auth.ts', edits: file })
+    const secondFix = call({ tool: 'Edit', summary: 'edit src/session.ts', edits: '/repo/src/session.ts' })
+    const longRun = inFlight({ summary: 'npm test', startedAt: NOW - 12 * MINUTE })
+    const ask = { id: 'call-9', what: 'wants to run git push', since: NOW - 6 * MINUTE }
+
+    const healthy = [
+      // Six runs of one test, two of them failing, with the fixes in between.
+      agent({ id: 'id-1', ...history(fail, fix, fail, secondFix, pass, pass, fix, pass, pass) }),
+      agent({ id: 'id-2', lastActivityAt: NOW - 12 * MINUTE, running: [longRun] }),
+      agent({ id: 'id-3', state: 'waiting', lastActivityAt: NOW - 6 * MINUTE, asks: [ask] }),
+      agent({ id: 'id-4', state: 'idle', lastActivityAt: NOW - 40 * MINUTE }),
+      agent({ id: 'id-5', state: 'completed', endedAt: NOW - MINUTE, answer: 'Done.', edited: { [file]: NOW } }),
+      agent({ id: 'id-6', cwd: one, edited: { [resolvePath('src/auth.ts', one)]: NOW } }),
+      agent({ id: 'id-7', cwd: two, edited: { [resolvePath('src/auth.ts', two)]: NOW } }),
+    ]
+
+    expect(findProblems(healthy, LIMITS, NOW)).toEqual([])
+    expect(findProblems([], LIMITS, NOW)).toEqual([])
+  })
+
+  test('it reads the records without changing them', () => {
+    // Listed out of order on purpose: sorting a record in place would move these.
+    const late = call({ id: 'call-2', startedAt: NOW - MINUTE })
+    const early = call({ id: 'call-1', startedAt: NOW - 2 * MINUTE })
+    const agents = [
+      agent({ id: 'bbb222', cwd: '/repo', recent: [late, early], edited: { [file]: NOW } }),
+      agent({ id: 'aaa111', cwd: '/repo', edited: { [file]: NOW } }),
+    ]
+    const before = JSON.stringify(agents)
+
+    expect(findProblems(agents, LIMITS, NOW)).toHaveLength(1)
+    expect(JSON.stringify(agents)).toBe(before)
+  })
+})
+
+describe('a limit of 0 turns a check off', () => {
+  test('stallMinutes: 0 never reports a stall', () => {
+    const quiet = agent({ lastActivityAt: NOW - 60 * MINUTE })
+
+    expect(stalled(quiet, { ...LIMITS, stallMinutes: 0 }, NOW)).toBeNull()
+    expect(stalled(quiet, LIMITS, NOW)).not.toBeNull()
+  })
+
+  test('loopFailStreak: 0 leaves the same-call rule alone', () => {
+    const failing = call({ failed: true })
+    const looper = agent(history(failing, failing, failing))
+
+    expect(looping(looper, LIMITS)?.evidence).toMatch(/failed 3 times in a row/)
+    expect(looping(looper, { ...LIMITS, loopFailStreak: 0 })).toBeNull()
+    expect(looping(agent(history(failing, failing, failing, failing)), { ...LIMITS, loopFailStreak: 0 })?.evidence).toMatch(
+      /made the same call 4 times/,
+    )
+  })
+
+  test('both loop limits at 0 never report a loop', () => {
+    const failing = call({ failed: true })
+    const looper = agent(history(failing, failing, failing, failing, failing, failing))
+
+    expect(looping(looper, { ...LIMITS, loopFailStreak: 0, loopSameCalls: 0 })).toBeNull()
+  })
+})

@@ -1,0 +1,1302 @@
+import { describe, expect, test } from 'claude-code/testing'
+
+import type { Agent, CallNote, Limits, Listed, SpawnNote, Tracker, TurnEndNote } from '../types'
+
+import {
+  activeCount,
+  createTracker,
+  describeAsk,
+  describeCall,
+  noteAsk,
+  noteCallAllowed,
+  noteCallEnd,
+  noteCallStart,
+  noteSpawn,
+  noteTurnEnd,
+  swarmAgents,
+  syncList,
+} from '../hooks/tracker'
+
+const LIMITS: Limits = {
+  stallMinutes: 5,
+  loopSameCalls: 4,
+  loopFailStreak: 3,
+  needsYouAfterSeconds: 10,
+  autoOpenAgents: 4,
+  writeEverySeconds: 60,
+  newSwarmAfterIdleMinutes: 30,
+  tickSeconds: 5,
+  trimTask: 200,
+  trimMessage: 400,
+  trimResult: 1200,
+  maxAgentsPerWrite: 12,
+  model: 'haiku',
+  maxOutputTokens: 700,
+  modelTimeoutSeconds: 45,
+}
+
+const SECOND = 1000
+const MINUTE = 60 * SECOND
+const HOUR = 60 * MINUTE
+// Any moment will do: the tracker is always told the time.
+const T0 = 1_750_000_000_000
+// How long a swarm must have been over before a new agent starts the next one.
+const IDLE = LIMITS.newSwarmAfterIdleMinutes * MINUTE
+
+const DONE: TurnEndNote = { answer: 'All done.', reason: 'answer' }
+
+function spawn(over: Partial<SpawnNote> = {}): SpawnNote {
+  return {
+    agentId: 'a1',
+    description: 'Scan the dependencies',
+    type: 'general-purpose',
+    prompt: 'List every dependency and flag the outdated ones.',
+    isWorkflow: false,
+    isResume: false,
+    ...over,
+  }
+}
+
+function listed(over: Partial<Listed> = {}): Listed {
+  return {
+    id: 'a1',
+    description: 'Scan the dependencies',
+    type: 'general-purpose',
+    status: 'running',
+    cwd: '/repo',
+    label: 'Scan the dependencies',
+    startTime: T0,
+    tokenCount: 0,
+    ...over,
+  }
+}
+
+function call(id: string, tool: string, input: Record<string, unknown> = {}): CallNote {
+  return { id, tool, input }
+}
+
+function bash(command: string, id = 'call-1'): CallNote {
+  return call(id, 'Bash', { command })
+}
+
+function edit(path: string, id = 'call-1'): CallNote {
+  return call(id, 'Edit', { file_path: path, old_string: 'before', new_string: 'after' })
+}
+
+/** A tracker that heard one agent spawn at T0. */
+function spawned(over: Partial<SpawnNote> = {}): Tracker {
+  const t = createTracker()
+
+  noteSpawn(t, spawn(over), LIMITS, T0)
+
+  return t
+}
+
+/** A tracker that read these entries from the agent list at T0. */
+function synced(...entries: Listed[]): Tracker {
+  const t = createTracker()
+
+  syncList(t, entries, LIMITS, T0)
+
+  return t
+}
+
+/** The record of an agent the test expects to be there. */
+function agentOf(t: Tracker, id = 'a1'): Agent {
+  const agent = t.agents.get(id)
+
+  if (agent === undefined) {
+    throw new Error(`the tracker holds no agent ${id}`)
+  }
+
+  return agent
+}
+
+function ids(items: readonly { id: string }[]): string[] {
+  return items.map(item => item.id)
+}
+
+describe('createTracker', () => {
+  test('starts with no agent, in a first swarm that has not ended', () => {
+    const t = createTracker()
+
+    expect(t.agents.size).toBe(0)
+    expect(t.swarm).toBe(1)
+    expect(t.swarmEndedAt).toBeNull()
+    expect(activeCount(t)).toBe(0)
+    expect(swarmAgents(t)).toEqual([])
+  })
+})
+
+describe('noteSpawn', () => {
+  test('creates a running agent that no list has shown', () => {
+    const t = createTracker()
+
+    noteSpawn(t, spawn({ name: 'dep-scan', parentId: 'lead', cwd: '/repo' }), LIMITS, T0)
+
+    expect(agentOf(t)).toEqual({
+      id: 'a1',
+      name: 'dep-scan',
+      description: 'Scan the dependencies',
+      type: 'general-purpose',
+      parentId: 'lead',
+      cwd: '/repo',
+      prompt: 'List every dependency and flag the outdated ones.',
+      isListed: false,
+      isWorkflow: false,
+      state: 'running',
+      startedAt: T0,
+      lastActivityAt: T0,
+      tokenCount: 0,
+      running: [],
+      recent: [],
+      edited: {},
+      asks: [],
+      swarm: 1,
+    })
+    expect(activeCount(t)).toBe(1)
+  })
+
+  test('leaves out what the spawn does not tell', () => {
+    const keys = Object.keys(agentOf(spawned({ prompt: '' })))
+
+    for (const key of ['name', 'parentId', 'cwd', 'prompt', 'label', 'endedAt', 'endReason', 'answer']) {
+      expect(keys).not.toContain(key)
+    }
+  })
+
+  test('marks a workflow agent', () => {
+    const agent = agentOf(spawned({ isWorkflow: true }))
+
+    expect(agent.isWorkflow).toBe(true)
+    expect(agent.isListed).toBe(false)
+    expect(agent.state).toBe('running')
+  })
+
+  test('wakes an agent that had ended', () => {
+    const t = spawned()
+
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+
+    expect(agentOf(t).state).toBe('completed')
+
+    noteSpawn(t, spawn({ isResume: true, prompt: 'One more thing.' }), LIMITS, T0 + 5 * MINUTE)
+
+    const agent = agentOf(t)
+
+    expect(agent.state).toBe('running')
+    expect(agent.lastActivityAt).toBe(T0 + 5 * MINUTE)
+    expect(agent.startedAt).toBe(T0)
+    expect(agent.prompt).toBe('One more thing.')
+    expect(Object.keys(agent)).not.toContain('endedAt')
+    expect(Object.keys(agent)).not.toContain('endReason')
+    expect(Object.keys(agent)).not.toContain('answer')
+    expect(t.agents.size).toBe(1)
+    expect(t.swarmEndedAt).toBeNull()
+  })
+
+  test('adds to an agent the list showed first, and an empty field erases nothing', () => {
+    const t = synced(listed({ name: 'dep-scan' }))
+
+    noteSpawn(t, spawn({ description: '', prompt: 'The full task text.', isWorkflow: true }), LIMITS, T0 + SECOND)
+
+    const agent = agentOf(t)
+
+    expect(agent.description).toBe('Scan the dependencies')
+    expect(agent.name).toBe('dep-scan')
+    expect(agent.prompt).toBe('The full task text.')
+    expect(agent.isWorkflow).toBe(true)
+    expect(agent.isListed).toBe(true)
+    // It was running already, so the spawn is no news of activity.
+    expect(agent.lastActivityAt).toBe(T0)
+    expect(t.agents.size).toBe(1)
+  })
+})
+
+describe('an agent nobody announced', () => {
+  function hearGhost(t: Tracker, now: number): void {
+    noteCallStart(t, 'ghost', bash('ls'), now)
+    noteAsk(t, 'ghost', bash('ls'), now)
+    noteCallAllowed(t, 'ghost', 'call-1', now)
+    noteCallEnd(t, 'ghost', 'call-1', false, now)
+    noteTurnEnd(t, 'ghost', DONE, now)
+  }
+
+  test('is not created by its calls, its asks or the end of its turn', () => {
+    const t = createTracker()
+
+    hearGhost(t, T0)
+
+    expect(t.agents.size).toBe(0)
+    expect(t.swarm).toBe(1)
+    expect(t.swarmEndedAt).toBeNull()
+  })
+
+  test('changes nothing about the agents that are known', () => {
+    const t = spawned()
+    const before = JSON.stringify(agentOf(t))
+
+    hearGhost(t, T0 + MINUTE)
+
+    expect(JSON.stringify(agentOf(t))).toBe(before)
+    expect(t.agents.size).toBe(1)
+  })
+})
+
+describe('tool calls', () => {
+  test('a call is in flight until its end, then kept as finished', () => {
+    const t = spawned()
+    const started = {
+      id: 'call-1',
+      tool: 'Bash',
+      sig: 'Bash {"command":"npm test"}',
+      summary: 'npm test',
+      startedAt: T0 + SECOND,
+    }
+
+    noteCallStart(t, 'a1', bash('npm test'), T0 + SECOND)
+
+    expect(agentOf(t).running).toEqual([started])
+    expect(agentOf(t).recent).toEqual([])
+    expect(agentOf(t).lastActivityAt).toBe(T0 + SECOND)
+
+    noteCallEnd(t, 'a1', 'call-1', false, T0 + 9 * SECOND)
+
+    expect(agentOf(t).running).toEqual([])
+    expect(agentOf(t).recent).toEqual([{ ...started, endedAt: T0 + 9 * SECOND, failed: false }])
+    expect(agentOf(t).lastActivityAt).toBe(T0 + 9 * SECOND)
+  })
+
+  test('a call that errored or was refused is kept as failed', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', bash('npm test'), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'call-1', true, T0 + 2 * SECOND)
+
+    expect(agentOf(t).recent[0]?.failed).toBe(true)
+    expect(agentOf(t).recent[0]?.endedAt).toBe(T0 + 2 * SECOND)
+  })
+
+  test('a second start with the same id is ignored', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', bash('npm test'), T0 + SECOND)
+    noteCallStart(t, 'a1', bash('npm test'), T0 + 5 * SECOND)
+
+    expect(agentOf(t).running).toHaveLength(1)
+    expect(agentOf(t).running[0]?.startedAt).toBe(T0 + SECOND)
+    expect(agentOf(t).lastActivityAt).toBe(T0 + SECOND)
+  })
+
+  test('calls in flight together end one by one, in any order', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', bash('npm test', 'first'), T0 + SECOND)
+    noteCallStart(t, 'a1', bash('npm run lint', 'second'), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'second', false, T0 + 3 * SECOND)
+
+    expect(ids(agentOf(t).running)).toEqual(['first'])
+    expect(ids(agentOf(t).recent)).toEqual(['second'])
+
+    noteCallEnd(t, 'a1', 'first', true, T0 + 4 * SECOND)
+
+    expect(agentOf(t).running).toEqual([])
+    expect(ids(agentOf(t).recent)).toEqual(['second', 'first'])
+  })
+
+  test('an end nobody saw start is activity and nothing more', () => {
+    const t = spawned()
+
+    noteCallEnd(t, 'a1', 'never-started', false, T0 + MINUTE)
+
+    expect(agentOf(t).running).toEqual([])
+    expect(agentOf(t).recent).toEqual([])
+    expect(agentOf(t).lastActivityAt).toBe(T0 + MINUTE)
+  })
+
+  test('only the newest 60 finished calls are kept', () => {
+    const t = spawned()
+
+    for (let i = 1; i <= 75; i += 1) {
+      noteCallStart(t, 'a1', bash(`echo ${i}`, `call-${i}`), T0 + i * SECOND)
+      noteCallEnd(t, 'a1', `call-${i}`, false, T0 + i * SECOND + 500)
+    }
+
+    const recent = agentOf(t).recent
+
+    expect(recent).toHaveLength(60)
+    expect(recent[0]?.id).toBe('call-16')
+    expect(recent[59]?.id).toBe('call-75')
+  })
+
+  test('a call proves an agent that had ended alive again, and its answer stays', () => {
+    const t = spawned()
+
+    noteTurnEnd(t, 'a1', { answer: 'First pass done.', reason: 'answer' }, T0 + MINUTE)
+
+    expect(t.swarmEndedAt).toBe(T0 + MINUTE)
+
+    noteCallStart(t, 'a1', bash('npm test'), T0 + 2 * MINUTE)
+
+    const agent = agentOf(t)
+
+    expect(agent.state).toBe('running')
+    expect(agent.running).toHaveLength(1)
+    expect(agent.answer).toBe('First pass done.')
+    expect(Object.keys(agent)).not.toContain('endedAt')
+    expect(Object.keys(agent)).not.toContain('endReason')
+    expect(t.swarmEndedAt).toBeNull()
+  })
+})
+
+describe('edited files', () => {
+  test('a successful Edit is recorded under its absolute path once it has ended', () => {
+    const t = spawned({ cwd: '/repo' })
+
+    noteCallStart(t, 'a1', edit('/repo/src/a.ts'), T0 + SECOND)
+
+    expect(agentOf(t).edited).toEqual({})
+
+    noteCallEnd(t, 'a1', 'call-1', false, T0 + 2 * SECOND)
+
+    expect(agentOf(t).edited).toEqual({ '/repo/src/a.ts': T0 + 2 * SECOND })
+  })
+
+  test('a relative path is read from the folder the agent works in', () => {
+    const t = spawned({ cwd: '/work/tree' })
+
+    noteCallStart(t, 'a1', edit('src/../lib/b.ts'), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'call-1', false, T0 + 2 * SECOND)
+
+    expect(agentOf(t).edited).toEqual({ '/work/tree/lib/b.ts': T0 + 2 * SECOND })
+  })
+
+  test('Write and NotebookEdit record their file too', () => {
+    const t = spawned({ cwd: '/repo' })
+
+    noteCallStart(t, 'a1', call('w1', 'Write', { file_path: '/repo/notes.md', content: 'hi' }), T0 + SECOND)
+    noteCallStart(t, 'a1', call('n1', 'NotebookEdit', { notebook_path: 'lab/run.ipynb', new_source: 'x = 1' }), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'w1', false, T0 + 2 * SECOND)
+    noteCallEnd(t, 'a1', 'n1', false, T0 + 3 * SECOND)
+
+    expect(agentOf(t).edited).toEqual({
+      '/repo/notes.md': T0 + 2 * SECOND,
+      '/repo/lab/run.ipynb': T0 + 3 * SECOND,
+    })
+  })
+
+  test('a failed Edit is not recorded, and neither is a Read', () => {
+    const t = spawned({ cwd: '/repo' })
+
+    noteCallStart(t, 'a1', edit('/repo/src/a.ts', 'e1'), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'e1', true, T0 + 2 * SECOND)
+    noteCallStart(t, 'a1', call('r1', 'Read', { file_path: '/repo/src/a.ts' }), T0 + 3 * SECOND)
+    noteCallEnd(t, 'a1', 'r1', false, T0 + 4 * SECOND)
+
+    expect(agentOf(t).edited).toEqual({})
+    expect(ids(agentOf(t).recent)).toEqual(['e1', 'r1'])
+  })
+
+  test('at most 200 paths are kept, and the one edited longest ago goes first', () => {
+    const t = spawned({ cwd: '/repo' })
+    const editAt = (name: string, at: number): void => {
+      noteCallStart(t, 'a1', edit(`/repo/${name}`, `edit-${at}`), at)
+      noteCallEnd(t, 'a1', `edit-${at}`, false, at)
+    }
+
+    for (let i = 1; i <= 200; i += 1) {
+      editAt(`f${i}.ts`, T0 + i)
+    }
+
+    // f1 is edited again, which leaves f2 as the one edited longest ago.
+    editAt('f1.ts', T0 + 300)
+    editAt('one-more.ts', T0 + 301)
+
+    const edited = agentOf(t).edited
+
+    expect(Object.keys(edited)).toHaveLength(200)
+    expect(edited['/repo/f1.ts']).toBe(T0 + 300)
+    expect(edited['/repo/f2.ts']).toBeUndefined()
+    expect(edited['/repo/f3.ts']).toBe(T0 + 3)
+    expect(edited['/repo/one-more.ts']).toBe(T0 + 301)
+  })
+})
+
+describe('asks', () => {
+  test('an ask stays open until its call is allowed', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', bash('git push'), T0 + SECOND)
+    noteAsk(t, 'a1', bash('git push'), T0 + 2 * SECOND)
+
+    expect(agentOf(t).asks).toEqual([{ id: 'call-1', what: 'wants to run git push', since: T0 + 2 * SECOND }])
+
+    noteCallAllowed(t, 'a1', 'call-1', T0 + MINUTE)
+
+    expect(agentOf(t).asks).toEqual([])
+    expect(agentOf(t).running).toHaveLength(1)
+  })
+
+  test('the end of its call closes an ask as well', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', bash('git push'), T0 + SECOND)
+    noteAsk(t, 'a1', bash('git push'), T0 + 2 * SECOND)
+    // Refused: the call ends without ever having been allowed.
+    noteCallEnd(t, 'a1', 'call-1', true, T0 + MINUTE)
+
+    expect(agentOf(t).asks).toEqual([])
+    expect(agentOf(t).recent[0]?.failed).toBe(true)
+  })
+
+  test('asking twice about one call opens one ask', () => {
+    const t = spawned()
+
+    noteAsk(t, 'a1', bash('git push'), T0 + 2 * SECOND)
+    noteAsk(t, 'a1', bash('git push'), T0 + 8 * SECOND)
+
+    expect(agentOf(t).asks).toHaveLength(1)
+    expect(agentOf(t).asks[0]?.since).toBe(T0 + 2 * SECOND)
+  })
+
+  test('asks about different calls are closed one by one', () => {
+    const t = spawned({ cwd: '/repo' })
+
+    noteAsk(t, 'a1', bash('git push', 'push'), T0 + SECOND)
+    noteAsk(t, 'a1', edit('/repo/package.json', 'bump'), T0 + 2 * SECOND)
+    noteCallAllowed(t, 'a1', 'push', T0 + 3 * SECOND)
+
+    expect(agentOf(t).asks).toEqual([{ id: 'bump', what: 'wants to edit package.json', since: T0 + 2 * SECOND }])
+  })
+
+  test('waiting on the person is no activity, an allowed call is', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', bash('git push'), T0 + SECOND)
+    noteAsk(t, 'a1', bash('git push'), T0 + 2 * SECOND)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + SECOND)
+
+    noteCallAllowed(t, 'a1', 'call-1', T0 + MINUTE)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + MINUTE)
+  })
+
+  test('a question to the person is an ask from the start of its call', () => {
+    const t = spawned()
+    const question = { question: 'Drop the users table?', header: 'Schema', options: [], multiSelect: false }
+
+    noteCallStart(t, 'a1', call('q1', 'AskUserQuestion', { questions: [question] }), T0 + SECOND)
+
+    expect(agentOf(t).asks).toEqual([{ id: 'q1', what: 'asks "Drop the users table?"', since: T0 + SECOND }])
+    expect(ids(agentOf(t).running)).toEqual(['q1'])
+
+    // Heard again as a permission ask, it is still the one ask.
+    noteAsk(t, 'a1', call('q1', 'AskUserQuestion', { questions: [question] }), T0 + 2 * SECOND)
+
+    expect(agentOf(t).asks).toHaveLength(1)
+
+    noteCallEnd(t, 'a1', 'q1', false, T0 + MINUTE)
+
+    expect(agentOf(t).asks).toEqual([])
+  })
+
+  test('a plan waiting for approval is an ask from the start of its call', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', call('p1', 'ExitPlanMode', { plan: '1. Rewrite the parser' }), T0 + SECOND)
+
+    expect(agentOf(t).asks).toEqual([{ id: 'p1', what: 'wants its plan approved', since: T0 + SECOND }])
+
+    noteCallAllowed(t, 'a1', 'p1', T0 + MINUTE)
+
+    expect(agentOf(t).asks).toEqual([])
+  })
+})
+
+describe('syncList', () => {
+  test('creates an agent from a list entry', () => {
+    const t = createTracker()
+    const entry = listed({
+      name: 'dep-scan',
+      parentId: 'lead',
+      tokenCount: 4100,
+      startTime: T0 - MINUTE,
+      lastRequestAt: T0 - 5 * SECOND,
+    })
+
+    syncList(t, [entry], LIMITS, T0)
+
+    expect(agentOf(t)).toEqual({
+      id: 'a1',
+      name: 'dep-scan',
+      description: 'Scan the dependencies',
+      type: 'general-purpose',
+      parentId: 'lead',
+      cwd: '/repo',
+      isListed: true,
+      isWorkflow: false,
+      state: 'running',
+      startedAt: T0 - MINUTE,
+      lastActivityAt: T0 - 5 * SECOND,
+      tokenCount: 4100,
+      running: [],
+      recent: [],
+      edited: {},
+      asks: [],
+      swarm: 1,
+    })
+    expect(Object.keys(agentOf(t))).not.toContain('label')
+    expect(Object.keys(agentOf(t))).not.toContain('endedAt')
+  })
+
+  test('keeps the label only while it says more than the task', () => {
+    const t = synced(listed({ label: 'Reading package.json' }))
+
+    expect(agentOf(t).label).toBe('Reading package.json')
+
+    syncList(t, [listed({ label: 'Comparing versions' })], LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t).label).toBe('Comparing versions')
+
+    syncList(t, [listed({ label: 'Scan the dependencies' })], LIMITS, T0 + 2 * MINUTE)
+
+    expect(Object.keys(agentOf(t))).not.toContain('label')
+  })
+
+  test('an agent first seen ended takes the last time it was seen at work as its end', () => {
+    const t = createTracker()
+    const asked = listed({ id: 'asked', status: 'completed', startTime: T0 - HOUR, lastRequestAt: T0 - 50 * MINUTE })
+    const silent = listed({ id: 'silent', status: 'failed', startTime: T0 - HOUR })
+
+    syncList(t, [asked, silent], LIMITS, T0)
+
+    expect(agentOf(t, 'asked').state).toBe('completed')
+    expect(agentOf(t, 'asked').endedAt).toBe(T0 - 50 * MINUTE)
+    expect(agentOf(t, 'asked').lastActivityAt).toBe(T0 - 50 * MINUTE)
+    expect(agentOf(t, 'silent').state).toBe('failed')
+    expect(agentOf(t, 'silent').endedAt).toBe(T0 - HOUR)
+    expect(activeCount(t)).toBe(0)
+  })
+
+  test('makes a spawned agent a listed one and keeps what the spawn told', () => {
+    const t = spawned({ cwd: '/repo/.worktrees/a1' })
+
+    syncList(t, [listed({ name: 'dep-scan', cwd: '', startTime: T0 - SECOND })], LIMITS, T0 + 5 * SECOND)
+
+    const agent = agentOf(t)
+
+    expect(agent.isListed).toBe(true)
+    expect(agent.name).toBe('dep-scan')
+    expect(agent.cwd).toBe('/repo/.worktrees/a1')
+    expect(agent.prompt).toBe('List every dependency and flag the outdated ones.')
+    expect(agent.startedAt).toBe(T0)
+    expect(t.agents.size).toBe(1)
+  })
+
+  test('a status of completed ends the agent', () => {
+    const t = synced(listed())
+
+    noteCallStart(t, 'a1', bash('npm test'), T0 + SECOND)
+    noteAsk(t, 'a1', bash('npm test'), T0 + 2 * SECOND)
+    syncList(t, [listed({ status: 'completed' })], LIMITS, T0 + MINUTE)
+
+    const agent = agentOf(t)
+
+    expect(agent.state).toBe('completed')
+    expect(agent.endedAt).toBe(T0 + MINUTE)
+    expect(agent.running).toEqual([])
+    expect(agent.asks).toEqual([])
+
+    // It ended once: a later sync that still shows it ended moves nothing.
+    syncList(t, [listed({ status: 'completed' })], LIMITS, T0 + 2 * MINUTE)
+
+    expect(agentOf(t).endedAt).toBe(T0 + MINUTE)
+  })
+
+  test('a changed token count is activity, an unchanged one is not', () => {
+    const t = synced(listed({ tokenCount: 1200 }))
+
+    syncList(t, [listed({ tokenCount: 1200 })], LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0)
+
+    syncList(t, [listed({ tokenCount: 1850 })], LIMITS, T0 + 2 * MINUTE)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + 2 * MINUTE)
+    expect(agentOf(t).tokenCount).toBe(1850)
+  })
+
+  test('a later request moves the last activity, an earlier one moves nothing back', () => {
+    const t = synced(listed())
+
+    syncList(t, [listed({ lastRequestAt: T0 + 40 * SECOND })], LIMITS, T0 + 45 * SECOND)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + 40 * SECOND)
+
+    noteCallStart(t, 'a1', bash('npm test'), T0 + 50 * SECOND)
+    syncList(t, [listed({ lastRequestAt: T0 + 40 * SECOND })], LIMITS, T0 + 55 * SECOND)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + 50 * SECOND)
+    expect(agentOf(t).running).toHaveLength(1)
+  })
+
+  test('a request settles the asks and the calls that were open before it', () => {
+    const t = synced(listed())
+
+    // Their ends were never heard, but the agent asked the model again at 20s.
+    noteCallStart(t, 'a1', bash('npm test', 'old-call'), T0 + 10 * SECOND)
+    noteAsk(t, 'a1', bash('git push', 'old-ask'), T0 + 11 * SECOND)
+    noteCallStart(t, 'a1', bash('npm run build', 'new-call'), T0 + 25 * SECOND)
+    noteAsk(t, 'a1', bash('npm run build', 'new-call'), T0 + 26 * SECOND)
+
+    syncList(t, [listed({ lastRequestAt: T0 + 20 * SECOND })], LIMITS, T0 + 30 * SECOND)
+
+    const agent = agentOf(t)
+
+    expect(ids(agent.running)).toEqual(['new-call'])
+    expect(ids(agent.asks)).toEqual(['new-call'])
+    expect(ids(agent.recent)).toEqual(['old-call'])
+    expect(agent.recent[0]?.endedAt).toBe(T0 + 20 * SECOND)
+    expect(agent.recent[0]?.failed).toBeUndefined()
+  })
+
+  test('an agent that left the list is over, in the state its last turn gave', () => {
+    const t = synced(
+      listed({ id: 'answered' }),
+      listed({ id: 'errored' }),
+      listed({ id: 'refused' }),
+      listed({ id: 'aborted' }),
+      listed({ id: 'silent' }),
+    )
+
+    noteTurnEnd(t, 'answered', { answer: 'Found two bugs.', reason: 'answer' }, T0 + MINUTE)
+    noteTurnEnd(t, 'errored', { answer: '', reason: 'error' }, T0 + MINUTE)
+    noteTurnEnd(t, 'refused', { answer: '', reason: 'refusal' }, T0 + MINUTE)
+    noteTurnEnd(t, 'aborted', { answer: '', reason: 'aborted' }, T0 + MINUTE)
+    noteCallStart(t, 'silent', bash('sleep 600'), T0 + MINUTE)
+    noteAsk(t, 'silent', bash('sleep 600'), T0 + MINUTE)
+
+    syncList(t, [], LIMITS, T0 + 2 * MINUTE)
+
+    expect(agentOf(t, 'answered').state).toBe('completed')
+    expect(agentOf(t, 'answered').answer).toBe('Found two bugs.')
+    expect(agentOf(t, 'errored').state).toBe('failed')
+    expect(agentOf(t, 'refused').state).toBe('failed')
+    expect(agentOf(t, 'aborted').state).toBe('killed')
+    expect(agentOf(t, 'silent').state).toBe('completed')
+    expect(agentOf(t, 'silent').running).toEqual([])
+    expect(agentOf(t, 'silent').asks).toEqual([])
+
+    for (const agent of t.agents.values()) {
+      expect(agent.endedAt).toBe(T0 + 2 * MINUTE)
+    }
+
+    expect(t.agents.size).toBe(5)
+    expect(t.swarmEndedAt).toBe(T0 + 2 * MINUTE)
+  })
+
+  test('an agent the list never showed is not touched', () => {
+    const t = spawned({ agentId: 'wf-1', isWorkflow: true })
+
+    noteCallStart(t, 'wf-1', bash('npm test'), T0 + SECOND)
+
+    const before = JSON.stringify(agentOf(t, 'wf-1'))
+
+    syncList(t, [listed({ id: 'other' })], LIMITS, T0 + MINUTE)
+    syncList(t, [], LIMITS, T0 + 2 * MINUTE)
+
+    expect(JSON.stringify(agentOf(t, 'wf-1'))).toBe(before)
+    expect(agentOf(t, 'wf-1').state).toBe('running')
+    expect(agentOf(t, 'other').state).toBe('completed')
+  })
+
+  test('a woken agent loses its ending', () => {
+    const t = synced(listed())
+
+    noteTurnEnd(t, 'a1', DONE, T0 + 50 * SECOND)
+    syncList(t, [listed({ status: 'completed' })], LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t).endedAt).toBe(T0 + MINUTE)
+    expect(agentOf(t).answer).toBe('All done.')
+
+    syncList(t, [listed({ status: 'running' })], LIMITS, T0 + 2 * MINUTE)
+
+    const agent = agentOf(t)
+
+    expect(agent.state).toBe('running')
+    expect(Object.keys(agent)).not.toContain('endedAt')
+    expect(Object.keys(agent)).not.toContain('endReason')
+    expect(Object.keys(agent)).not.toContain('answer')
+    expect(t.swarmEndedAt).toBeNull()
+  })
+})
+
+describe('noteTurnEnd', () => {
+  test('keeps the answer and the reason', () => {
+    const t = spawned()
+
+    noteTurnEnd(t, 'a1', { answer: 'Found two outdated packages.', reason: 'answer' }, T0 + MINUTE)
+
+    const agent = agentOf(t)
+
+    expect(agent.answer).toBe('Found two outdated packages.')
+    expect(agent.endReason).toBe('answer')
+    expect(agent.lastActivityAt).toBe(T0 + MINUTE)
+  })
+
+  test('ends an agent no list shows, in the state its reason gives', () => {
+    const t = createTracker()
+    const states = { answer: 'completed', aborted: 'killed', error: 'failed', refusal: 'failed' } as const
+
+    for (const reason of ['answer', 'aborted', 'error', 'refusal'] as const) {
+      noteSpawn(t, spawn({ agentId: reason }), LIMITS, T0)
+      noteCallStart(t, reason, bash('npm test'), T0 + SECOND)
+      noteAsk(t, reason, bash('npm test'), T0 + 2 * SECOND)
+      noteTurnEnd(t, reason, { answer: '', reason }, T0 + MINUTE)
+
+      const agent = agentOf(t, reason)
+
+      expect(agent.state).toBe(states[reason])
+      expect(agent.endReason).toBe(reason)
+      expect(agent.endedAt).toBe(T0 + MINUTE)
+      expect(agent.running).toEqual([])
+      expect(agent.asks).toEqual([])
+    }
+  })
+
+  test('leaves the state of a listed agent to the next sync', () => {
+    const t = synced(listed())
+
+    noteCallStart(t, 'a1', call('helper', 'Agent', { description: 'Check the lockfile' }), T0 + SECOND)
+    noteTurnEnd(t, 'a1', { answer: 'Waiting on my helper.', reason: 'answer' }, T0 + MINUTE)
+
+    const agent = agentOf(t)
+
+    expect(agent.state).toBe('running')
+    expect(agent.answer).toBe('Waiting on my helper.')
+    expect(agent.endReason).toBe('answer')
+    expect(agent.running).toHaveLength(1)
+    expect(Object.keys(agent)).not.toContain('endedAt')
+    expect(t.swarmEndedAt).toBeNull()
+  })
+
+  test('keeps the first 4000 characters of a long answer, and never half a character', () => {
+    const t = spawned()
+
+    noteTurnEnd(t, 'a1', { answer: 'x'.repeat(5000), reason: 'answer' }, T0 + MINUTE)
+
+    expect(agentOf(t).answer).toHaveLength(4000)
+
+    // The 4000th character is the first half of an emoji, which goes whole.
+    noteTurnEnd(t, 'a1', { answer: `${'x'.repeat(3999)}\u{1F600} and more`, reason: 'answer' }, T0 + 2 * MINUTE)
+
+    expect(agentOf(t).answer).toBe('x'.repeat(3999))
+  })
+
+  test('an empty answer does not replace an earlier one', () => {
+    const t = synced(listed())
+
+    noteTurnEnd(t, 'a1', { answer: 'Found two outdated packages.', reason: 'answer' }, T0 + MINUTE)
+    noteTurnEnd(t, 'a1', { answer: ' \n', reason: 'aborted' }, T0 + 2 * MINUTE)
+
+    expect(agentOf(t).answer).toBe('Found two outdated packages.')
+    expect(agentOf(t).endReason).toBe('aborted')
+  })
+})
+
+describe('swarms', () => {
+  /** A tracker whose first swarm, of one agent, was over a minute after T0. */
+  function afterOneSwarm(): Tracker {
+    const t = spawned()
+
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+
+    return t
+  }
+
+  test('the swarm is over when its last agent ends, and on again when one starts', () => {
+    const t = createTracker()
+
+    noteSpawn(t, spawn({ agentId: 'a1' }), LIMITS, T0)
+    noteSpawn(t, spawn({ agentId: 'a2' }), LIMITS, T0)
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+
+    expect(t.swarmEndedAt).toBeNull()
+
+    noteTurnEnd(t, 'a2', DONE, T0 + 2 * MINUTE)
+
+    expect(t.swarmEndedAt).toBe(T0 + 2 * MINUTE)
+
+    // Nothing changes while it stays over.
+    syncList(t, [], LIMITS, T0 + 3 * MINUTE)
+
+    expect(t.swarmEndedAt).toBe(T0 + 2 * MINUTE)
+
+    noteSpawn(t, spawn({ agentId: 'a3' }), LIMITS, T0 + 4 * MINUTE)
+
+    expect(t.swarmEndedAt).toBeNull()
+    expect(t.swarm).toBe(1)
+  })
+
+  test('an agent that starts once the idle limit has passed opens swarm 2', () => {
+    const t = afterOneSwarm()
+
+    noteSpawn(t, spawn({ agentId: 'a2' }), LIMITS, T0 + MINUTE + IDLE)
+
+    expect(t.swarm).toBe(2)
+    expect(t.swarmEndedAt).toBeNull()
+    expect(ids(swarmAgents(t))).toEqual(['a2'])
+    expect(agentOf(t, 'a2').swarm).toBe(2)
+    expect(agentOf(t, 'a1').swarm).toBe(1)
+    expect(t.agents.size).toBe(2)
+  })
+
+  test('one second before the idle limit it joins swarm 1', () => {
+    const t = afterOneSwarm()
+
+    noteSpawn(t, spawn({ agentId: 'a2' }), LIMITS, T0 + MINUTE + IDLE - SECOND)
+
+    expect(t.swarm).toBe(1)
+    expect(ids(swarmAgents(t))).toEqual(['a1', 'a2'])
+  })
+
+  test('agents the list shows together after the idle limit share the one new swarm', () => {
+    const t = afterOneSwarm()
+    const later = T0 + 2 * HOUR
+
+    syncList(t, [listed({ id: 'b1', startTime: later }), listed({ id: 'b2', startTime: later + 1 })], LIMITS, later + 5)
+
+    expect(t.swarm).toBe(2)
+    expect(ids(swarmAgents(t))).toEqual(['b1', 'b2'])
+  })
+
+  test('an agent first seen ended starts no new swarm', () => {
+    const t = afterOneSwarm()
+    const later = T0 + 2 * HOUR
+
+    syncList(t, [listed({ id: 'late', status: 'completed', startTime: later })], LIMITS, later + MINUTE)
+
+    expect(t.swarm).toBe(1)
+    expect(agentOf(t, 'late').swarm).toBe(1)
+    expect(agentOf(t, 'late').endedAt).toBe(later)
+    expect(t.swarmEndedAt).toBe(T0 + MINUTE)
+  })
+
+  test('a woken agent stays in its swarm and starts no new one', () => {
+    const t = afterOneSwarm()
+
+    noteSpawn(t, spawn({ isResume: true }), LIMITS, T0 + 2 * HOUR)
+
+    expect(t.swarm).toBe(1)
+    expect(t.swarmEndedAt).toBeNull()
+    expect(activeCount(t)).toBe(1)
+  })
+
+  test('activeCount covers the active agents of the current swarm alone', () => {
+    const t = createTracker()
+
+    noteSpawn(t, spawn({ agentId: 'a1' }), LIMITS, T0)
+    noteSpawn(t, spawn({ agentId: 'a2' }), LIMITS, T0)
+
+    expect(activeCount(t)).toBe(2)
+
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+
+    expect(activeCount(t)).toBe(1)
+
+    noteTurnEnd(t, 'a2', DONE, T0 + MINUTE)
+
+    expect(activeCount(t)).toBe(0)
+
+    noteSpawn(t, spawn({ agentId: 'b1' }), LIMITS, T0 + 2 * HOUR)
+    // An agent of swarm 1 that comes back to life is no part of swarm 2.
+    noteCallStart(t, 'a1', bash('npm test'), T0 + 2 * HOUR + SECOND)
+
+    expect(agentOf(t, 'a1').state).toBe('running')
+    expect(activeCount(t)).toBe(1)
+    expect(ids(swarmAgents(t))).toEqual(['b1'])
+  })
+
+  test('swarmAgents lists the current swarm in the order its agents started', () => {
+    const t = createTracker()
+
+    syncList(t, [listed({ id: 'second', startTime: T0 + 300 }), listed({ id: 'first', startTime: T0 + 100 })], LIMITS, T0 + 400)
+    noteSpawn(t, spawn({ agentId: 'third' }), LIMITS, T0 + 500)
+
+    expect(ids(swarmAgents(t))).toEqual(['first', 'second', 'third'])
+  })
+})
+
+describe('forgetting earlier swarms', () => {
+  /** `count` agents, `old-0` to the last, that start at `at` and end a minute later, a millisecond apart. */
+  function runAndEnd(t: Tracker, count: number, at: number): void {
+    for (let i = 0; i < count; i += 1) {
+      noteSpawn(t, spawn({ agentId: `old-${i}` }), LIMITS, at)
+    }
+
+    for (let i = 0; i < count; i += 1) {
+      noteTurnEnd(t, `old-${i}`, DONE, at + MINUTE + i)
+    }
+  }
+
+  test('past 400 records the agents of earlier swarms that ended first go, until 300 are left', () => {
+    const t = createTracker()
+
+    runAndEnd(t, 380, T0)
+
+    for (let i = 0; i < 30; i += 1) {
+      noteSpawn(t, spawn({ agentId: `new-${i}` }), LIMITS, T0 + 2 * HOUR)
+    }
+
+    expect(t.agents.size).toBe(410)
+
+    syncList(t, [], LIMITS, T0 + 2 * HOUR + 5 * SECOND)
+
+    expect(t.agents.size).toBe(300)
+    expect(t.agents.has('old-0')).toBe(false)
+    expect(t.agents.has('old-109')).toBe(false)
+    expect(t.agents.has('old-110')).toBe(true)
+    expect(t.agents.has('old-379')).toBe(true)
+    expect(swarmAgents(t)).toHaveLength(30)
+    expect(activeCount(t)).toBe(30)
+  })
+
+  test('the current swarm is never forgotten, however large it grows', () => {
+    const t = createTracker()
+
+    runAndEnd(t, 405, T0)
+    syncList(t, [], LIMITS, T0 + HOUR)
+
+    expect(t.agents.size).toBe(405)
+    expect(swarmAgents(t)).toHaveLength(405)
+  })
+
+  test('an agent of an earlier swarm stays while it is active or the list still shows it', () => {
+    const t = synced(listed({ id: 'listed-1' }), listed({ id: 'listed-2' }))
+    const stillListed = [listed({ id: 'listed-1', status: 'completed' }), listed({ id: 'listed-2', status: 'completed' })]
+
+    // The listed two end before all the others, so they would be the first to go.
+    syncList(t, stillListed, LIMITS, T0 + 30 * SECOND)
+    runAndEnd(t, 404, T0 + MINUTE)
+
+    expect(t.swarm).toBe(1)
+
+    noteSpawn(t, spawn({ agentId: 'new' }), LIMITS, T0 + 3 * HOUR)
+    // The first of the others to end comes back to life.
+    noteCallStart(t, 'old-0', bash('npm test'), T0 + 3 * HOUR + SECOND)
+
+    expect(t.swarm).toBe(2)
+    expect(t.agents.size).toBe(407)
+
+    syncList(t, stillListed, LIMITS, T0 + 3 * HOUR + 5 * SECOND)
+
+    expect(t.agents.size).toBe(300)
+    expect(agentOf(t, 'listed-1').swarm).toBe(1)
+    expect(agentOf(t, 'listed-2').swarm).toBe(1)
+    expect(agentOf(t, 'old-0').state).toBe('running')
+    expect(t.agents.has('old-1')).toBe(false)
+    expect(t.agents.has('old-107')).toBe(false)
+    expect(t.agents.has('old-108')).toBe(true)
+    expect(ids(swarmAgents(t))).toEqual(['new'])
+  })
+})
+
+describe('describeCall', () => {
+  function summary(tool: string, input: Record<string, unknown>): string {
+    return describeCall(call('c1', tool, input), '/repo', T0).summary
+  }
+
+  test('keeps the id, the tool and the time of the start', () => {
+    const described = describeCall(bash('npm test', 'c7'), '/repo', T0 + SECOND)
+
+    expect(described).toEqual({
+      id: 'c7',
+      tool: 'Bash',
+      sig: 'Bash {"command":"npm test"}',
+      summary: 'npm test',
+      startedAt: T0 + SECOND,
+    })
+  })
+
+  test('the hand-back call reads as what it is, not as the report it carries', () => {
+    expect(summary('SubagentHandback', { report: 'All four runs failed with No such file or directory.' })).toBe(
+      'handed back its report',
+    )
+  })
+
+  test('the same input spells the same sig, whatever the order of its keys', () => {
+    const one = describeCall(call('c1', 'Grep', { pattern: 'TODO', path: 'src', '-n': true }), '/repo', T0)
+    const other = describeCall(call('c2', 'Grep', { '-n': true, path: 'src', pattern: 'TODO' }), '/repo', T0 + MINUTE)
+
+    expect(one.sig).toBe(other.sig)
+  })
+
+  test('another input or another tool spells another sig', () => {
+    const sig = (tool: string, pattern: string): string => describeCall(call('c1', tool, { pattern }), '/repo', T0).sig
+
+    expect(sig('Grep', 'TODO')).not.toBe(sig('Grep', 'FIXME'))
+    expect(sig('Grep', 'TODO')).not.toBe(sig('Glob', 'TODO'))
+  })
+
+  test('a very long input gives a bounded sig that still tells inputs apart', () => {
+    const long = 'x'.repeat(5000)
+    const write = (id: string, input: Record<string, unknown>): string =>
+      describeCall(call(id, 'Write', input), '/repo', T0).sig
+
+    const one = write('c1', { file_path: '/repo/a.txt', content: long })
+    const same = write('c2', { content: long, file_path: '/repo/a.txt' })
+    const other = write('c3', { file_path: '/repo/a.txt', content: `${long}y` })
+
+    expect(one).toHaveLength(209)
+    expect(one).toBe(same)
+    expect(one).not.toBe(other)
+  })
+
+  test('the Bash summary is the command on one line, cut when it is long', () => {
+    expect(summary('Bash', { command: 'npm test \\\n  --watch' })).toBe('npm test \\ --watch')
+    expect(Array.from(summary('Bash', { command: 'x'.repeat(200) }))).toHaveLength(80)
+  })
+
+  test('a file tool is summed up by what it does to which file', () => {
+    expect(summary('Edit', { file_path: '/repo/src/a.ts' })).toBe('edit src/a.ts')
+    expect(summary('Write', { file_path: 'docs/plan.md' })).toBe('write docs/plan.md')
+    expect(summary('Read', { file_path: '/etc/ssl/certs/root/ca.pem' })).toBe('read .../certs/root/ca.pem')
+    expect(summary('NotebookEdit', { notebook_path: '/repo/lab/run.ipynb' })).toBe('edit lab/run.ipynb')
+  })
+
+  test('searches, spawns and any other tool are summed up by their first words', () => {
+    expect(summary('Grep', { pattern: 'TODO|FIXME', path: 'src' })).toBe('Grep TODO|FIXME')
+    expect(summary('Glob', { pattern: '**/*.test.ts' })).toBe('Glob **/*.test.ts')
+    expect(summary('Agent', { prompt: 'Read every file.', description: 'Audit the auth flow' })).toBe(
+      'agent: Audit the auth flow',
+    )
+    expect(summary('WebFetch', { url: 'https://example.com/docs', prompt: 'What changed?' })).toBe(
+      'WebFetch https://example.com/docs',
+    )
+    expect(summary('mcp__github__create_issue', { draft: true, title: 'Login fails on Safari' })).toBe(
+      'mcp__github__create_issue Login fails on Safari',
+    )
+  })
+
+  test('a call that names nothing readable is summed up by its tool', () => {
+    expect(summary('Bash', {})).toBe('Bash')
+    expect(summary('Bash', { command: 42 })).toBe('Bash')
+    expect(summary('Edit', { file_path: '' })).toBe('Edit')
+    expect(summary('Grep', {})).toBe('Grep')
+    expect(summary('Agent', {})).toBe('Agent')
+    expect(summary('TodoWrite', { todos: [] })).toBe('TodoWrite')
+  })
+
+  test('an id is never the words of a summary', () => {
+    expect(summary('TaskOutput', { task_id: 'a1b2c3d4e5f60718', block: true })).toBe('TaskOutput')
+    expect(summary('SendMessage', { to: 'agent-0f3a9c21bb', message: 'Check the tests too' })).toBe(
+      'SendMessage Check the tests too',
+    )
+  })
+
+  test('a summary is never longer than 100 characters', () => {
+    const tool = `mcp__${'x'.repeat(70)}`
+
+    expect(Array.from(summary(tool, { query: 'y'.repeat(70) }))).toHaveLength(100)
+  })
+
+  test('edits is the absolute path for Edit, Write and NotebookEdit', () => {
+    const edits = (tool: string, input: Record<string, unknown>): string | undefined =>
+      describeCall(call('c1', tool, input), '/repo', T0).edits
+
+    expect(edits('Edit', { file_path: '/repo/src/a.ts' })).toBe('/repo/src/a.ts')
+    expect(edits('Write', { file_path: 'docs/./plan.md' })).toBe('/repo/docs/plan.md')
+    expect(edits('NotebookEdit', { notebook_path: 'lab/run.ipynb' })).toBe('/repo/lab/run.ipynb')
+  })
+
+  test('edits is absent for Bash and Read, and for an edit that names no file', () => {
+    const keys = (tool: string, input: Record<string, unknown>): string[] =>
+      Object.keys(describeCall(call('c1', tool, input), '/repo', T0))
+
+    expect(keys('Bash', { command: 'sed -i s/a/b/ src/a.ts', file_path: '/repo/src/a.ts' })).not.toContain('edits')
+    expect(keys('Read', { file_path: '/repo/src/a.ts' })).not.toContain('edits')
+    expect(keys('Edit', { file_path: '' })).not.toContain('edits')
+    expect(keys('Write', { file_path: 12 })).not.toContain('edits')
+  })
+
+  test('a command holding line breaks and an escape sequence gives one clean line', () => {
+    const line = summary('Bash', { command: 'echo one\n\techo \u001b[31mtwo\u001b[0m\r\n' })
+
+    expect(line).toBe('echo one echo two')
+    expect(line).not.toMatch(/[\u0000-\u001f\u007f]/)
+  })
+
+  test('a path holding an escape sequence is drawn without it', () => {
+    const line = summary('Edit', { file_path: '/repo/src/\u001b[2Jevil\n.ts' })
+
+    expect(line).toBe('edit src/ evil .ts')
+    expect(line).not.toMatch(/[\u0000-\u001f\u007f]/)
+  })
+})
+
+describe('describeAsk', () => {
+  test('says what a tool wants to do', () => {
+    expect(describeAsk('Bash', { command: 'git push origin main' }, '/repo')).toBe('wants to run git push origin main')
+    expect(describeAsk('Edit', { file_path: '/repo/src/a.ts' }, '/repo')).toBe('wants to edit src/a.ts')
+    expect(describeAsk('NotebookEdit', { notebook_path: 'lab/run.ipynb' }, '/repo')).toBe('wants to edit lab/run.ipynb')
+    expect(describeAsk('Write', { file_path: 'docs/plan.md' }, '/repo')).toBe('wants to write docs/plan.md')
+    expect(describeAsk('Read', { file_path: '/home/me/.ssh/config' }, '/repo')).toBe('wants to read .../me/.ssh/config')
+    expect(describeAsk('WebFetch', { url: 'https://example.com/docs' }, '/repo')).toBe(
+      'wants to fetch https://example.com/docs',
+    )
+    expect(describeAsk('WebSearch', { query: 'bun test timeout' }, '/repo')).toBe(
+      'wants to search the web for "bun test timeout"',
+    )
+  })
+
+  test('names any other tool as it is called', () => {
+    expect(describeAsk('mcp__github__create_issue', { title: 'Login fails' }, '/repo')).toBe(
+      'wants to use mcp__github__create_issue',
+    )
+    expect(describeAsk('Skill', { skill: 'deploy' }, undefined)).toBe('wants to use Skill')
+  })
+
+  test('puts a question in its own words and counts the others', () => {
+    const drop = { question: 'Drop the users table?', header: 'Schema', options: [], multiSelect: false }
+    const keep = { question: 'Keep the backups?', header: 'Backups', options: [], multiSelect: false }
+
+    expect(describeAsk('AskUserQuestion', { questions: [drop] }, '/repo')).toBe('asks "Drop the users table?"')
+    expect(describeAsk('AskUserQuestion', { questions: [drop, keep, keep] }, '/repo')).toBe(
+      'asks "Drop the users table?" (+2 more)',
+    )
+    expect(describeAsk('AskUserQuestion', {}, '/repo')).toBe('asks a question')
+    expect(describeAsk('ExitPlanMode', { plan: '1. Rewrite the parser' }, '/repo')).toBe('wants its plan approved')
+  })
+
+  test('falls back to plain wording when the input is of the wrong type', () => {
+    expect(describeAsk('Bash', { command: 42 }, '/repo')).toBe('wants to use Bash')
+    expect(describeAsk('Edit', { file_path: 7 }, '/repo')).toBe('wants to use Edit')
+    expect(describeAsk('Write', { file_path: null }, '/repo')).toBe('wants to use Write')
+    expect(describeAsk('WebFetch', { url: { href: 'https://example.com' } }, '/repo')).toBe('wants to use WebFetch')
+    expect(describeAsk('WebSearch', { query: ['bun', 'test'] }, '/repo')).toBe('wants to use WebSearch')
+    expect(describeAsk('AskUserQuestion', { questions: 'Drop it?' }, '/repo')).toBe('asks a question')
+    expect(describeAsk('AskUserQuestion', { questions: [{ question: 5 }] }, '/repo')).toBe('asks a question')
+  })
+
+  test('keeps what it says to one clean line of bounded length', () => {
+    const run = describeAsk('Bash', { command: `rm -rf build\n\u001b[2J${'x'.repeat(300)}` }, '/repo')
+    const ask = describeAsk('AskUserQuestion', { questions: [{ question: `Sure?\n${'y'.repeat(300)}` }] }, '/repo')
+
+    expect(run).toMatch(/^wants to run rm -rf build x+\u2026$/)
+    expect(Array.from(run)).toHaveLength('wants to run '.length + 90)
+    expect(ask).not.toMatch(/[\u0000-\u001f\u007f]/)
+    expect(Array.from(ask)).toHaveLength('asks ""'.length + 90)
+  })
+})
+
+describe('odd input', () => {
+  test('a call note with fields missing or of the wrong type is still described', () => {
+    const bare = describeCall({ id: 'c1', tool: 'Bash' } as CallNote, '/repo', T0)
+    const wrong = describeCall({ id: 7, tool: null, input: 'ls' } as unknown as CallNote, undefined, T0)
+    const none = describeCall(undefined as unknown as CallNote, undefined, T0)
+
+    expect(bare.summary).toBe('Bash')
+    expect(wrong.id).toBe('')
+    expect(wrong.summary).toBe('a tool')
+    expect(none.summary).toBe('a tool')
+    expect(none.startedAt).toBe(T0)
+    expect(describeAsk(undefined as unknown as string, undefined as unknown as Record<string, unknown>, undefined)).toBe(
+      'wants to use a tool',
+    )
+  })
+
+  test('events with broken notes neither throw nor leave a broken record', () => {
+    const t = spawned()
+    const broken = [undefined, null, 42, 'call', {}, { id: 7 }, { id: '' }] as unknown as CallNote[]
+
+    for (const note of broken) {
+      noteCallStart(t, 'a1', note, T0 + SECOND)
+      noteAsk(t, 'a1', note, T0 + SECOND)
+    }
+
+    expect(agentOf(t).running).toEqual([])
+    expect(agentOf(t).asks).toEqual([])
+
+    // An id is enough to follow a call, whatever else is missing.
+    noteCallStart(t, 'a1', { id: 'c1' } as CallNote, T0 + 2 * SECOND)
+    noteAsk(t, 'a1', { id: 'c1', tool: 9, input: [] } as unknown as CallNote, T0 + 2 * SECOND)
+
+    expect(agentOf(t).running[0]?.summary).toBe('a tool')
+    expect(agentOf(t).asks[0]?.what).toBe('wants to use a tool')
+
+    noteCallAllowed(t, 'a1', undefined as unknown as string, T0 + 3 * SECOND)
+    noteCallEnd(t, 'a1', 'c1', 'yes' as unknown as boolean, T0 + 4 * SECOND)
+
+    expect(agentOf(t).recent[0]?.failed).toBe(false)
+    expect(agentOf(t).asks).toEqual([])
+    expect(agentOf(t).lastActivityAt).toBe(T0 + 4 * SECOND)
+  })
+
+  test('a broken turn end still ends the turn', () => {
+    const t = spawned()
+
+    noteTurnEnd(t, 'a1', undefined as unknown as TurnEndNote, T0 + MINUTE)
+
+    expect(agentOf(t).state).toBe('completed')
+    expect(agentOf(t).endedAt).toBe(T0 + MINUTE)
+
+    noteTurnEnd(t, 'a1', { answer: 12, reason: 'timeout' } as unknown as TurnEndNote, T0 + 2 * MINUTE)
+
+    expect(agentOf(t).state).toBe('completed')
+    expect(Object.keys(agentOf(t))).not.toContain('answer')
+    expect(Object.keys(agentOf(t))).not.toContain('endReason')
+  })
+
+  test('a spawn or a list entry that names no agent creates nothing', () => {
+    const t = createTracker()
+    const spawns = [undefined, null, 'a1', {}, { agentId: 7 }, { agentId: '' }] as unknown as SpawnNote[]
+    const entries = [undefined, null, 'a1', {}, { id: 7 }, { id: '' }] as unknown as Listed[]
+
+    for (const note of spawns) {
+      noteSpawn(t, note, LIMITS, T0)
+    }
+
+    syncList(t, entries, LIMITS, T0)
+
+    expect(t.agents.size).toBe(0)
+    expect(t.swarmEndedAt).toBeNull()
+  })
+
+  test('a list entry with broken fields still makes and keeps a sound record', () => {
+    const t = createTracker()
+    const sound = {
+      id: 'a1',
+      description: '',
+      type: '',
+      isListed: true,
+      isWorkflow: false,
+      state: 'running',
+      startedAt: T0,
+      lastActivityAt: T0,
+      tokenCount: 0,
+      running: [],
+      recent: [],
+      edited: {},
+      asks: [],
+      swarm: 1,
+    }
+
+    syncList(t, [{ id: 'a1', status: 'paused', startTime: 'soon', tokenCount: null, label: 4 }] as unknown as Listed[], LIMITS, T0)
+
+    expect(agentOf(t)).toEqual(sound)
+
+    syncList(t, [{ id: 'a1', status: 7, tokenCount: 'many', lastRequestAt: 'now' }] as unknown as Listed[], LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t)).toEqual(sound)
+  })
+
+  test('a list that could not be read ends nobody', () => {
+    const t = synced(listed())
+
+    syncList(t, undefined as unknown as Listed[], LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t).state).toBe('running')
+    expect(t.swarmEndedAt).toBeNull()
+  })
+})

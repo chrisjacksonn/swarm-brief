@@ -1,0 +1,741 @@
+// The swarm in memory: one record per subagent, kept true from the session's
+// events and from the engine's agent list. No `$`, no clock: the time always
+// arrives as `now`. Every function changes the tracker in place, and none may
+// throw whatever it is given: they run on the session's hot path, where a
+// throw is a skipped hook.
+
+import type {
+  Agent,
+  AgentState,
+  Call,
+  CallNote,
+  Limits,
+  Listed,
+  SpawnNote,
+  Tracker,
+  TurnEndNote,
+} from '../types'
+
+import { isEnded } from './agents'
+import { clean, hash, resolvePath, shortPath, stable } from './text'
+
+// Finished calls kept for each agent.
+const MAX_RECENT = 60
+// Edited paths kept for each agent.
+const MAX_EDITED = 200
+// Characters kept of a final answer.
+const MAX_ANSWER = 4000
+// Past this many records the ended agents of earlier swarms are forgotten,
+// oldest first, until this many are left.
+const MAX_AGENTS = 400
+const KEPT_AGENTS = 300
+// A call's `sig` past this length is cut to its start plus a hash of the whole.
+const MAX_SIG = 300
+const SIG_START = 200
+
+// The tools that work on one file, and what each does to it in a word.
+const FILE_VERBS: ReadonlyMap<string, string> = new Map([
+  ['Edit', 'edit'],
+  ['NotebookEdit', 'edit'],
+  ['Write', 'write'],
+  ['Read', 'read'],
+])
+// The ones among them that change the file.
+const EDITORS: ReadonlySet<string> = new Set(['Edit', 'Write', 'NotebookEdit'])
+// The tools whose call is itself a question to the person.
+const ASKERS: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode'])
+// A value that is nothing but an id says nothing to a person, and an agent's
+// id must never be drawn. The same shape agents.ts takes for one.
+const ID_LIKE = /^(?:agent[-_ ]?)?[0-9a-f]{8,}$/i
+
+// The words the engine has for where an agent stands and for why a turn ended.
+const STATES: readonly AgentState[] = [
+  'pending',
+  'running',
+  'waiting',
+  'idle',
+  'completed',
+  'failed',
+  'killed',
+]
+const REASONS: readonly TurnEndNote['reason'][] = ['answer', 'aborted', 'refusal', 'error']
+
+// The fields a spawn and a list entry both describe an agent with.
+const DETAILS = ['name', 'description', 'type', 'parentId', 'cwd', 'prompt'] as const
+
+type Details = Partial<Pick<Agent, (typeof DETAILS)[number]>>
+
+/** An empty registry: no agent yet, and the first swarm still to fill. */
+export function createTracker(): Tracker {
+  return { agents: new Map(), swarm: 1, swarmEndedAt: null }
+}
+
+// ---------------------------------------------------------------------------
+// Reading what arrives. The types say what a note holds; these make sure of
+// it, so that nothing below can throw or keep a broken value.
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** A string that says something, or undefined for anything else. */
+function filled(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+/** A number that can be counted with, or undefined for anything else. */
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** `Array.isArray` as a plain yes or no: as a type guard it turns a typed list into `any[]`. */
+function isList(value: unknown): boolean {
+  return Array.isArray(value)
+}
+
+/** A call can only be followed when its note says which call it is. */
+function namesCall(note: CallNote): boolean {
+  return isRecord(note) && filled(note.id) !== undefined
+}
+
+// ---------------------------------------------------------------------------
+// Describing a tool call and an ask
+// ---------------------------------------------------------------------------
+
+/** What the tracker keeps of a tool call as it starts. */
+export function describeCall(note: CallNote, cwd: string | undefined, now: number): Call {
+  const from: Partial<CallNote> = isRecord(note) ? note : {}
+  const id = filled(from.id) ?? ''
+  const tool = filled(from.tool) ?? ''
+  const input = isRecord(from.input) ? from.input : {}
+  const folder = filled(cwd)
+  const call: Call = {
+    id,
+    tool,
+    sig: signature(tool, from.input, id),
+    summary: summarize(tool, input, folder),
+    startedAt: now,
+  }
+  const path = EDITORS.has(tool) ? filePath(tool, input) : undefined
+
+  if (path !== undefined) {
+    call.edits = resolvePath(path, folder)
+  }
+
+  return call
+}
+
+/** What an agent is waiting on the person for, in plain words. */
+export function describeAsk(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
+  const said = sayAsk(tool, isRecord(input) ? input : {}, filled(cwd))
+
+  // An input that cannot be read still leaves the tool to name.
+  return said === '' ? `wants to use ${toolName(tool)}` : said
+}
+
+/**
+ * The tool and its whole input in one spelling, so that equal means "the same
+ * call". A long one is cut to its start plus a hash of the whole: still equal
+ * for equal inputs, and bounded in memory.
+ */
+function signature(tool: string, input: unknown, id: string): string {
+  let spelled: string
+
+  try {
+    spelled = stable(input)
+  } catch {
+    // Nothing plain data holds fails here. An input that does is taken as one
+    // of a kind, so it never counts as a repeat of another call.
+    spelled = `unreadable ${id}`
+  }
+
+  const full = `${tool} ${spelled}`
+
+  return full.length <= MAX_SIG ? full : `${full.slice(0, SIG_START)}#${hash(full)}`
+}
+
+/** One line saying what a call does, for the evidence the problem checks quote. */
+function summarize(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
+  const said = sayCall(tool, input, cwd)
+
+  // A call that names nothing readable is still a call of its tool.
+  return clean(said === '' ? toolName(tool) : said, 100)
+}
+
+function sayCall(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
+  switch (tool) {
+    case 'Bash':
+      return clean(input.command, 80)
+    case 'Edit':
+    case 'NotebookEdit':
+    case 'Write':
+    case 'Read':
+      return fileAction(tool, input, cwd)
+    case 'Grep':
+    case 'Glob':
+      return phrase(tool, clean(input.pattern, 60))
+    case 'Agent':
+      return phrase('agent:', clean(input.description, 60))
+    case 'SubagentHandback':
+      // The call an agent ends on. Its argument is the report itself, which is shown elsewhere.
+      return 'handed back its report'
+    default:
+      return phrase(tool, firstWords(input))
+  }
+}
+
+function sayAsk(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
+  switch (tool) {
+    case 'AskUserQuestion':
+      return sayQuestion(input)
+    case 'ExitPlanMode':
+      return 'wants its plan approved'
+    case 'Bash':
+      return phrase('wants to run', clean(input.command, 90))
+    case 'Edit':
+    case 'NotebookEdit':
+    case 'Write':
+    case 'Read':
+      return phrase('wants to', fileAction(tool, input, cwd))
+    case 'WebFetch':
+      return phrase('wants to fetch', clean(input.url, 90))
+    case 'WebSearch':
+      return quoted('wants to search the web for', clean(input.query, 70))
+    default:
+      return ''
+  }
+}
+
+/** The first of the questions an agent puts to the person, in its own words. */
+function sayQuestion(input: Record<string, unknown>): string {
+  const questions: unknown[] = Array.isArray(input.questions) ? input.questions : []
+  const first = questions[0]
+  const words = clean(isRecord(first) ? first.question : undefined, 90)
+
+  if (words === '') {
+    return 'asks a question'
+  }
+
+  const more = questions.length - 1
+
+  return more > 0 ? `${quoted('asks', words)} (+${more} more)` : quoted('asks', words)
+}
+
+/** `lead rest`, or '' when there is no rest to lead to: half a phrase says nothing. */
+function phrase(lead: string, rest: string): string {
+  return rest === '' ? '' : `${lead} ${rest}`
+}
+
+/** `lead "words"`, or '' when there are no words to quote. */
+function quoted(lead: string, words: string): string {
+  return words === '' ? '' : `${lead} "${words}"`
+}
+
+/** A tool's name, safe to draw. A call that names no tool is still shown as one. */
+function toolName(tool: string): string {
+  const name = clean(tool, 60)
+
+  return name === '' ? 'a tool' : name
+}
+
+/** The file a file tool works on, as its input names it. */
+function filePath(tool: string, input: Record<string, unknown>): string | undefined {
+  if (!FILE_VERBS.has(tool)) {
+    return undefined
+  }
+
+  return filled(tool === 'NotebookEdit' ? input.notebook_path : input.file_path)
+}
+
+/** `edit src/a.ts` for a file tool whose input names its file, else ''. */
+function fileAction(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
+  const verb = FILE_VERBS.get(tool)
+  const path = filePath(tool, input)
+
+  if (verb === undefined || path === undefined) {
+    return ''
+  }
+
+  return phrase(verb, clean(shortPath(resolvePath(path, cwd), cwd), 90))
+}
+
+/**
+ * The first argument of a tool that reads as words, which is nearly always
+ * the one that says what the call is about.
+ */
+function firstWords(input: Record<string, unknown>): string {
+  for (const value of Object.values(input)) {
+    const words = clean(value, 60)
+
+    if (words !== '' && !ID_LIKE.test(words)) {
+      return words
+    }
+  }
+
+  return ''
+}
+
+// ---------------------------------------------------------------------------
+// The session's events
+// ---------------------------------------------------------------------------
+
+/** An agent was spawned, or one that had ended was woken up again. */
+export function noteSpawn(t: Tracker, spawn: SpawnNote, limits: Limits, now: number): void {
+  const id = isRecord(spawn) ? filled(spawn.agentId) : undefined
+
+  if (id === undefined) {
+    return
+  }
+
+  const known = t.agents.get(id)
+  const agent = known ?? addAgent(t, { id, state: 'running', startedAt: now }, limits, now)
+
+  takeDetails(agent, spawn)
+
+  if (spawn.isWorkflow === true) {
+    agent.isWorkflow = true
+  }
+
+  if (isEnded(agent)) {
+    // Woken up again: its last ending and answer no longer stand.
+    agent.state = 'running'
+    agent.lastActivityAt = now
+    reopen(agent)
+    delete agent.answer
+  }
+
+  settleSwarm(t, now)
+}
+
+/** A tool call of a known agent has started. */
+export function noteCallStart(t: Tracker, agentId: string, note: CallNote, now: number): void {
+  const agent = t.agents.get(agentId)
+
+  if (agent === undefined || !namesCall(note)) {
+    return
+  }
+
+  if (isEnded(agent)) {
+    // A call proves it is alive again. Its last answer stands until the next.
+    agent.state = 'running'
+    reopen(agent)
+  }
+
+  if (!agent.running.some(call => call.id === note.id)) {
+    agent.running.push(describeCall(note, agent.cwd, now))
+    agent.lastActivityAt = now
+
+    if (ASKERS.has(note.tool)) {
+      openAsk(agent, note, now)
+    }
+  }
+
+  settleSwarm(t, now)
+}
+
+/** A known agent's call waits on the person's permission. Waiting is not activity. */
+export function noteAsk(t: Tracker, agentId: string, note: CallNote, now: number): void {
+  const agent = t.agents.get(agentId)
+
+  if (agent !== undefined && namesCall(note)) {
+    openAsk(agent, note, now)
+  }
+}
+
+/** A call was allowed and is about to run, so nobody is asked about it any more. */
+export function noteCallAllowed(t: Tracker, agentId: string, callId: string, now: number): void {
+  const agent = t.agents.get(agentId)
+
+  if (agent === undefined) {
+    return
+  }
+
+  closeAsk(agent, callId)
+  agent.lastActivityAt = now
+}
+
+/** A call has ended: it worked, or it errored or was refused. */
+export function noteCallEnd(t: Tracker, agentId: string, callId: string, failed: boolean, now: number): void {
+  const agent = t.agents.get(agentId)
+
+  if (agent === undefined) {
+    return
+  }
+
+  closeAsk(agent, callId)
+
+  const call = agent.running.find(running => running.id === callId)
+
+  if (call !== undefined) {
+    agent.running.splice(agent.running.indexOf(call), 1)
+    call.endedAt = now
+    call.failed = failed === true
+    keepRecent(agent, call)
+
+    if (!call.failed && call.edits !== undefined) {
+      keepEdit(agent, call.edits, now)
+    }
+  }
+
+  agent.lastActivityAt = now
+}
+
+/** A turn of a known agent has ended, with its final text and the reason. */
+export function noteTurnEnd(t: Tracker, agentId: string, end: TurnEndNote, now: number): void {
+  const agent = t.agents.get(agentId)
+
+  if (agent === undefined) {
+    return
+  }
+
+  const from: Partial<TurnEndNote> = isRecord(end) ? end : {}
+  const answer = typeof from.answer === 'string' ? firstChars(from.answer, MAX_ANSWER) : ''
+  const reason = REASONS.find(known => known === from.reason)
+
+  if (answer.trim() !== '') {
+    agent.answer = answer
+  }
+
+  if (reason === undefined) {
+    delete agent.endReason
+  } else {
+    agent.endReason = reason
+  }
+
+  agent.lastActivityAt = now
+
+  // A listed agent is left to the next sync, which is the authority on its
+  // state: a run that only waits on its own agents reports later. For any
+  // other agent this is the only word of its end.
+  if (!agent.isListed) {
+    agent.state = endState(reason)
+    closeRun(agent, now)
+  }
+
+  settleSwarm(t, now)
+}
+
+// ---------------------------------------------------------------------------
+// The engine's agent list
+// ---------------------------------------------------------------------------
+
+/**
+ * Brings the records in line with one read of the engine's agent list. Agents
+ * known only from events (`isListed` false) are never in it and stay as they are.
+ */
+export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, now: number): void {
+  if (!isList(listed)) {
+    // No list was read. That says nothing about any agent, least of all that it is gone.
+    return
+  }
+
+  const seen = new Set<string>()
+
+  for (const entry of listed) {
+    const id = isRecord(entry) ? filled(entry.id) : undefined
+
+    if (id === undefined) {
+      continue
+    }
+
+    const known = t.agents.get(id)
+
+    if (known === undefined) {
+      addListed(t, id, entry, limits, now)
+    } else {
+      updateListed(known, entry, now)
+    }
+
+    seen.add(id)
+  }
+
+  for (const agent of t.agents.values()) {
+    // The engine only drops an agent from its list once that agent is over.
+    if (agent.isListed && !seen.has(agent.id) && !isEnded(agent)) {
+      agent.state = endState(agent.endReason)
+      closeRun(agent, now)
+    }
+  }
+
+  prune(t, seen)
+  settleSwarm(t, now)
+}
+
+/** The record of an agent the list shows before any event of it was heard. */
+function addListed(t: Tracker, id: string, entry: Listed, limits: Limits, now: number): void {
+  const startedAt = finite(entry.startTime) ?? now
+  const state = readState(entry.status) ?? 'running'
+  const agent = addAgent(t, { id, state, startedAt }, limits, now)
+
+  agent.isListed = true
+  agent.tokenCount = finite(entry.tokenCount) ?? 0
+  agent.lastActivityAt = Math.max(startedAt, finite(entry.lastRequestAt) ?? 0)
+  takeDetails(agent, entry)
+  takeLabel(agent, entry)
+
+  if (isEnded(agent)) {
+    // Its real end was not seen: the last thing it was seen doing stands in.
+    agent.endedAt = agent.lastActivityAt
+  }
+}
+
+function updateListed(agent: Agent, entry: Listed, now: number): void {
+  const wasEnded = isEnded(agent)
+  const tokenCount = finite(entry.tokenCount) ?? agent.tokenCount
+  const requestAt = finite(entry.lastRequestAt)
+
+  agent.isListed = true
+  takeDetails(agent, entry)
+  takeLabel(agent, entry)
+
+  if (tokenCount !== agent.tokenCount) {
+    agent.tokenCount = tokenCount
+    agent.lastActivityAt = now
+  }
+
+  if (requestAt !== undefined) {
+    agent.lastActivityAt = Math.max(agent.lastActivityAt, requestAt)
+    settleBefore(agent, requestAt)
+  }
+
+  agent.state = readState(entry.status) ?? agent.state
+
+  if (!wasEnded && isEnded(agent)) {
+    closeRun(agent, now)
+  }
+
+  if (wasEnded && !isEnded(agent)) {
+    // Woken up again: its last ending and answer no longer stand.
+    reopen(agent)
+    delete agent.answer
+  }
+}
+
+/**
+ * A model request is only sent once every tool call of the step before it has
+ * returned. So whatever was open before the latest request is over, whether
+ * its end was heard or not: `failed` stays unset for a call that ends here.
+ */
+function settleBefore(agent: Agent, requestAt: number): void {
+  const over = agent.running.filter(call => call.startedAt < requestAt)
+
+  agent.asks = agent.asks.filter(ask => ask.since >= requestAt)
+  agent.running = agent.running.filter(call => call.startedAt >= requestAt)
+
+  for (const call of over) {
+    call.endedAt = requestAt
+    keepRecent(agent, call)
+  }
+}
+
+/** The engine's progress summary. Before it has one, it repeats the task there. */
+function takeLabel(agent: Agent, entry: Listed): void {
+  const label = filled(entry.label)
+
+  if (label === undefined || label === entry.description) {
+    delete agent.label
+  } else {
+    agent.label = label
+  }
+}
+
+function readState(value: unknown): AgentState | undefined {
+  return STATES.find(state => state === value)
+}
+
+// ---------------------------------------------------------------------------
+// Records
+// ---------------------------------------------------------------------------
+
+/**
+ * Adds a new record to the map, with nothing known yet but who it is, where
+ * it stands and when it started. An active agent that arrives once the swarm
+ * has been over for the idle limit opens the next swarm, so counts start over.
+ */
+function addAgent(
+  t: Tracker,
+  known: Pick<Agent, 'id' | 'state' | 'startedAt'>,
+  limits: Limits,
+  now: number,
+): Agent {
+  const agent: Agent = {
+    ...known,
+    description: '',
+    type: '',
+    isListed: false,
+    isWorkflow: false,
+    lastActivityAt: known.startedAt,
+    tokenCount: 0,
+    running: [],
+    recent: [],
+    edited: {},
+    asks: [],
+    swarm: t.swarm,
+  }
+
+  if (!isEnded(agent) && isSwarmOver(t, limits, now)) {
+    t.swarm += 1
+    // Cleared here and not when the sync is done, so that a second new agent
+    // of the same sync joins this swarm instead of opening one more.
+    t.swarmEndedAt = null
+    agent.swarm = t.swarm
+  }
+
+  t.agents.set(agent.id, agent)
+
+  return agent
+}
+
+/** Takes what a spawn or a list entry says about an agent. Where it says nothing, what is known stays. */
+function takeDetails(agent: Agent, from: Details): void {
+  for (const key of DETAILS) {
+    const value = filled(from[key])
+
+    if (value !== undefined) {
+      agent[key] = value
+    }
+  }
+}
+
+/** The state a run is left in by the way its last turn ended. */
+function endState(reason: Agent['endReason']): AgentState {
+  if (reason === 'aborted') {
+    return 'killed'
+  }
+
+  return reason === 'error' || reason === 'refusal' ? 'failed' : 'completed'
+}
+
+/** An ended agent has nothing in flight and waits on nobody. */
+function closeRun(agent: Agent, now: number): void {
+  agent.endedAt = now
+  agent.running = []
+  agent.asks = []
+}
+
+/** An agent that is running again has no ending. */
+function reopen(agent: Agent): void {
+  delete agent.endedAt
+  delete agent.endReason
+}
+
+function openAsk(agent: Agent, note: CallNote, now: number): void {
+  if (!agent.asks.some(ask => ask.id === note.id)) {
+    agent.asks.push({ id: note.id, what: describeAsk(note.tool, note.input, agent.cwd), since: now })
+  }
+}
+
+function closeAsk(agent: Agent, callId: string): void {
+  const index = agent.asks.findIndex(ask => ask.id === callId)
+
+  if (index !== -1) {
+    agent.asks.splice(index, 1)
+  }
+}
+
+/** Files a finished call under `recent`, which keeps the newest alone. */
+function keepRecent(agent: Agent, call: Call): void {
+  agent.recent.push(call)
+
+  if (agent.recent.length > MAX_RECENT) {
+    agent.recent.splice(0, agent.recent.length - MAX_RECENT)
+  }
+}
+
+/** Remembers a successful edit. Past the cap, the path edited longest ago is forgotten. */
+function keepEdit(agent: Agent, path: string, now: number): void {
+  agent.edited[path] = now
+
+  const edits = Object.entries(agent.edited)
+
+  if (edits.length > MAX_EDITED) {
+    const oldest = edits.reduce((a, b) => (b[1] < a[1] ? b : a))
+
+    delete agent.edited[oldest[0]]
+  }
+}
+
+/** The first `max` characters of a text, never ending on half of a surrogate pair. */
+function firstChars(text: string, max: number): string {
+  const last = text.charCodeAt(max - 1)
+  const isHalf = text.length > max && last >= 0xd800 && last <= 0xdbff
+
+  return text.slice(0, isHalf ? max - 1 : max)
+}
+
+// ---------------------------------------------------------------------------
+// Swarms
+// ---------------------------------------------------------------------------
+
+/** How many agents of the current swarm are not over yet. */
+export function activeCount(t: Tracker): number {
+  let count = 0
+
+  for (const agent of t.agents.values()) {
+    if (agent.swarm === t.swarm && !isEnded(agent)) {
+      count += 1
+    }
+  }
+
+  return count
+}
+
+/** The agents of the current swarm, in the order they started. */
+export function swarmAgents(t: Tracker): Agent[] {
+  return [...t.agents.values()]
+    .filter(agent => agent.swarm === t.swarm)
+    .sort((a, b) => a.startedAt - b.startedAt)
+}
+
+/** True once the current swarm has been over for the idle limit. */
+function isSwarmOver(t: Tracker, limits: Limits, now: number): boolean {
+  return t.swarmEndedAt !== null && now - t.swarmEndedAt >= limits.newSwarmAfterIdleMinutes * 60_000
+}
+
+/**
+ * Keeps `swarmEndedAt` true to its meaning: null while an agent of the
+ * current swarm is active, else the moment the last of them was seen over.
+ * Called at the end of everything that can change a state.
+ */
+function settleSwarm(t: Tracker, now: number): void {
+  let size = 0
+
+  for (const agent of t.agents.values()) {
+    if (agent.swarm !== t.swarm) {
+      continue
+    }
+
+    if (!isEnded(agent)) {
+      t.swarmEndedAt = null
+
+      return
+    }
+
+    size += 1
+  }
+
+  if (size > 0 && t.swarmEndedAt === null) {
+    t.swarmEndedAt = now
+  }
+}
+
+/**
+ * Forgets the ended agents of earlier swarms once the map has grown large,
+ * oldest ending first. The current swarm and anything still active stay, and
+ * so does anything the engine still lists: the next sync would only create it
+ * again, and in the wrong swarm.
+ */
+function prune(t: Tracker, listed: ReadonlySet<string>): void {
+  if (t.agents.size <= MAX_AGENTS) {
+    return
+  }
+
+  const old = [...t.agents.values()]
+    .filter(agent => agent.swarm < t.swarm && isEnded(agent) && !listed.has(agent.id))
+    .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0))
+
+  for (const agent of old.slice(0, t.agents.size - KEPT_AGENTS)) {
+    t.agents.delete(agent.id)
+  }
+}
