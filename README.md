@@ -7,7 +7,7 @@
 
 <p align="center">One short brief on all your Claude Code subagents, in a pane beside the chat.</p>
 
-![The swarm-brief pane filling in while seven subagents work](assets/demo.gif)
+![The swarm-brief pane filling in while seven subagents work](assets/swarm-demo.gif)
 
 ## Commands
 
