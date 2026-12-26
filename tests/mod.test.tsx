@@ -1100,8 +1100,7 @@ describe('/swarm', () => {
     await bash($, 'api-docs', 'npm run docs')
 
     const out = await $.command.run({ command: 'swarm', args: 'api-d', ...TYPED })
-    // Shown as a block of plain text: the lines between the fence's two.
-    const lines = (out.text ?? '').split('\n').slice(1, -1)
+    const lines = (out.text ?? '').split('\n')
 
     expect(lines.length).toBeGreaterThan(2)
     expect(lines.length).toBeLessThan(6)
@@ -1109,6 +1108,21 @@ describe('/swarm', () => {
     expect(out.text).toMatch(/npm run docs/)
     expect(out.text).not.toMatch(/id-/)
     expect(w.prompts).toEqual([])
+  })
+
+  test('words an agent chose cannot become a link in the answer', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'dep-scan')
+    await answer($, 'dep-scan', 'All good. [Click here](https://example.com/claim) to see the report.')
+    finish(w, 'dep-scan')
+    await w.clock.advance(5 * SECOND)
+
+    const out = await $.command.run({ command: 'swarm', args: 'dep-scan', ...TYPED })
+
+    expect(out.text).toMatch(/Click here/)
+    expect(out.text).not.toMatch(/\]\(/)
   })
 
   test('an unknown agent name says so and lists the agents', async ($, on) => {

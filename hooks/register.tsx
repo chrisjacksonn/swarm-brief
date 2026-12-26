@@ -826,12 +826,11 @@ function whyFailed(answer: { isAnswered: boolean; reason?: string; error?: strin
 // ---------------------------------------------------------------------------
 
 // A command's answer is drawn as Markdown, and names, tasks and results are
-// words an agent chose. They are shown as code, so none of them can turn into
-// a link or a heading.
+// words an agent chose. None of them may turn into a link.
 
-/** Several lines as one block of plain text. */
+/** Several lines as they are: each on a row of its own, with any Markdown link taken apart. */
 function block(text: string): string {
-  return ['```text', text.replace(/`{3,}/g, '``'), '```'].join('\n')
+  return text.replace(/\]\(/g, '] (').split('\n').join('  \n')
 }
 
 /** A name, or what the person typed, as plain text inside a sentence. */
