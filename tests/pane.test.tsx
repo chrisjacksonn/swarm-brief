@@ -1,0 +1,211 @@
+// What the pane draws for a given brief, on every surface. The brief is handed
+// to the mod's own pane hook as the stored value it reads while drawing.
+
+import { describe, expect, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+import type { Brief } from '../types'
+
+import { drawPane } from '../hooks/pane'
+
+const PANE = {
+  plugin: 'swarm-brief',
+  component: 'Pane',
+  requestId: 'swarm-brief',
+  props: {
+    title: 'Swarm brief',
+    isFocused: false,
+    bodyColumns: 40,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
+
+const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+
+const EMPTY_TEXT = 'No subagents yet. The brief fills in when agents start.'
+
+// Every part present, and every "+N more" above zero.
+const SAMPLE: Brief = {
+  hasAgents: true,
+  counts: '24 agents: 15 done, 7 working, 2 need you',
+  needs: [
+    { who: 'dep-scan', text: 'wants to run git push (2m)' },
+    { who: 'migrator', text: 'asks "Drop the old table?" (<1m)' },
+  ],
+  moreNeeds: 3,
+  problems: [
+    { who: 'api-tests', text: 'stalled, quiet for 7m with no tool running' },
+    { who: 'lint-fix + formatter', text: 'clashing, both edited src/app.ts' },
+  ],
+  moreProblems: 1,
+  sinceTitle: 'Since you last looked (8m ago)',
+  since: [
+    { who: 'auth-audit + session-audit', text: 'Both found the token check is skipped.' },
+    { who: 'docs', text: 'Rewrote the install guide.' },
+  ],
+  moreSince: 4,
+  read: 'Off track: two agents wait on you and one has stalled.',
+  stale: 'Written part is 3m old (last call failed: overloaded 529)',
+  footer: 'brief: 3 calls, 4.1k in / 950 out tokens',
+}
+
+// The counts and one finished agent, and nothing else.
+const QUIET: Brief = {
+  hasAgents: true,
+  counts: '3 agents: 1 done, 2 working, 0 need you',
+  needs: [],
+  moreNeeds: 0,
+  problems: [],
+  moreProblems: 0,
+  sinceTitle: 'Since you last looked (2m ago)',
+  since: [{ who: 'docs', text: 'Rewrote the install guide.' }],
+  moreSince: 0,
+  read: null,
+  stale: null,
+  footer: null,
+}
+
+/** Stands for the engine's store: the brief the mod reads while it draws. */
+function stored(on: On, brief: Brief): void {
+  on('state.get', (_, e, next) =>
+    e.plugin === 'swarm-brief' && e.key === 'brief'
+      ? { value: { value: { shape: 'brief-1', value: brief }, version: 1 } }
+      : next(e),
+  )
+}
+
+for (const surface of SURFACES) {
+  describe(`the pane on ${surface}`, () => {
+    test('says so when there are no subagents yet, and offers no button', async $ => {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const texts = await ui.findAll({ type: 'Text' })
+
+      expect(texts.map(text => text.text)).toEqual([EMPTY_TEXT])
+      expect(texts[0]?.props).toMatchObject({ dimColor: true })
+      expect(await ui.find({ type: 'Button' })).toBeUndefined()
+      await ui.unmount()
+    })
+
+    test('draws the same empty state when it is handed no brief at all', async ($, on) => {
+      // The mod leaves a pane that is not its own to the engine, which this hook stands for.
+      on('ui.render', ($, e) => drawPane($.ui.resolve(e), null, () => undefined))
+
+      const ui = await $.ui.mount({ ...PANE, requestId: 'another-pane', surface })
+
+      expect((await ui.findAll({ type: 'Text' })).map(text => text.text)).toEqual([EMPTY_TEXT])
+      expect(await ui.find({ type: 'Button' })).toBeUndefined()
+      await ui.unmount()
+    })
+
+    test('shows the counts, who needs you and the Caught up button', async ($, on) => {
+      stored(on, SAMPLE)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const counts = await ui.find({ type: 'Text', text: /^24 agents/ })
+      const need = await ui.find({ type: 'Text', text: /^dep-scan: / })
+      const button = await ui.find({ type: 'Button' })
+
+      expect(counts?.text).toBe('24 agents: 15 done, 7 working, 2 need you')
+      expect(counts?.props).toMatchObject({ weight: 'bold' })
+      expect(need?.text).toBe('dep-scan: wants to run git push (2m)')
+      expect(need?.props).toMatchObject({ maxLines: 2 })
+      expect(button?.key).toBe('caught-up')
+      expect(button?.text).toBe('Caught up')
+      await ui.unmount()
+    })
+
+    test('draws every part of a full brief, top to bottom', async ($, on) => {
+      stored(on, SAMPLE)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const texts = await ui.findAll({ type: 'Text' })
+
+      // A line is one Text with the name as a bold Text inside it, so each name shows twice.
+      expect(texts.map(text => text.text)).toEqual([
+        '24 agents: 15 done, 7 working, 2 need you',
+        'NEEDS YOU',
+        'dep-scan: wants to run git push (2m)',
+        'dep-scan',
+        'migrator: asks "Drop the old table?" (<1m)',
+        'migrator',
+        '+3 more',
+        'LOOKS WRONG',
+        'api-tests: stalled, quiet for 7m with no tool running',
+        'api-tests',
+        'lint-fix + formatter: clashing, both edited src/app.ts',
+        'lint-fix + formatter',
+        '+1 more',
+        'SINCE YOU LAST LOOKED (8M AGO)',
+        'auth-audit + session-audit: Both found the token check is skipped.',
+        'auth-audit + session-audit',
+        'docs: Rewrote the install guide.',
+        'docs',
+        '+4 more',
+        'Off track: two agents wait on you and one has stalled.',
+        'Written part is 3m old (last call failed: overloaded 529)',
+        'brief: 3 calls, 4.1k in / 950 out tokens',
+      ])
+      await ui.unmount()
+    })
+
+    test('marks each part the way it should read', async ($, on) => {
+      stored(on, SAMPLE)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      // A surface may be handed more than the pane set (an older spelling of bold,
+      // for one), so each check is on the props the pane chose.
+      const propsOf = async (text: string | RegExp) =>
+        (await ui.find({ type: 'Text', text }))?.props ?? { missing: text }
+      const read = await propsOf('Off track')
+      const boxes = await ui.findAll({ type: 'Box' })
+
+      expect(await propsOf('NEEDS YOU')).toMatchObject({ weight: 'bold', color: 'warning' })
+      expect(await propsOf('LOOKS WRONG')).toMatchObject({ weight: 'bold', color: 'error' })
+      expect(await propsOf('SINCE YOU LAST LOOKED')).toMatchObject({ weight: 'bold' })
+      expect(await propsOf(/^api-tests$/)).toMatchObject({ weight: 'bold' })
+      expect(await propsOf(/^api-tests: /)).toMatchObject({ maxLines: 2 })
+      expect(await propsOf('+3 more')).toMatchObject({ dimColor: true })
+      expect(await propsOf('Written part is')).toMatchObject({ dimColor: true, color: 'warning' })
+      // Small text at the bottom: dim, and a size step down where a surface has sizes.
+      expect(await propsOf('brief: 3 calls')).toMatchObject({ dimColor: true, size: 'footnote' })
+      // The read is plain text: not dim, not bold, no color of its own.
+      expect(read).toEqual({})
+      expect(boxes).toHaveLength(2)
+      expect(boxes[0]?.props).toMatchObject({ flexDirection: 'column' })
+      expect(boxes[1]?.props).toMatchObject({ flexDirection: 'row' })
+      await ui.unmount()
+    })
+
+    test('leaves out the headers of sections with nothing in them', async ($, on) => {
+      stored(on, QUIET)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+
+      expect(await ui.find({ type: 'Text', text: 'NEEDS YOU' })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: 'LOOKS WRONG' })).toBeUndefined()
+      // No read, stale note, footer or "+N more" either: only what the brief holds.
+      expect((await ui.findAll({ type: 'Text' })).map(text => text.text)).toEqual([
+        '3 agents: 1 done, 2 working, 0 need you',
+        'SINCE YOU LAST LOOKED (2M AGO)',
+        'docs: Rewrote the install guide.',
+        'docs',
+      ])
+      expect(await ui.find({ type: 'Button', key: 'caught-up' })).toBeDefined()
+      await ui.unmount()
+    })
+
+    test('a full brief stays within about fifteen rows', async ($, on) => {
+      stored(on, SAMPLE)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      // One row each: the counts, three headers, the lines and their "+N more",
+      // the read, the stale note and the last row with the button.
+      const rows = (await ui.findAll({ type: 'Text' })).filter(text => !/^[a-z-]+( \+ [a-z-]+)?$/.test(text.text))
+
+      expect(rows.length).toBeLessThan(17)
+      await ui.unmount()
+    })
+  })
+}
