@@ -4,7 +4,7 @@ A Claude Code mod. When you spawn a lot of subagents, it keeps one short brief
 on the whole swarm in a pane beside the chat, so you never have to open agents
 one by one.
 
-This is the pane in a real session (Claude Code 2.1.358, a 200 column terminal):
+The pane, from a real test session on Claude Code 2.1.358 (line wraps removed):
 
 ```
 9 agents: 6 done, 2 working, 0 need you, 1 stopped
@@ -12,20 +12,17 @@ LOOKS WRONG
 long-nap: stopped early, after <1m of work
 writer-a + writer-b: clashing, both edited notes.txt
 SINCE YOU LAST LOOKED (7M AGO)
-nap-1 + nap-2 + nap-3 + nap-4: Sleep task finished with result 'done'; no
-other output reported.
-count:docs: File count under docs/ finished; no count value was reported.
-count:src: File count under src/ finished; its final result is empty, so the
-count is unclear.
-Off track: writer-a and writer-b are clashing over notes.txt; 3 agents still
-working, none needs you directly.
+nap-1 + nap-2 + nap-3 + nap-4: Sleep task finished with result 'done'; no other output reported.
+count:docs: File count under docs/ finished; no count value was reported in the result.
+count:src: File count under src/ finished; its final result is empty, so the count is unclear.
+Off track: writer-a and writer-b are clashing over notes.txt; 3 agents still working, none needs you directly.
 [ Caught up ]  brief: 8 calls, 16k in / 2.1k out tokens
 ```
 
-Top to bottom: the counts, who needs you (not shown above, nobody did), what
-looks wrong with the evidence, what finished since you last looked, a one-line
-read, and the brief's own token use. Empty sections are left out, and healthy
-agents appear only in the counts.
+Top to bottom: the counts, who needs you (nobody did here), what looks wrong
+with the evidence, what finished since you last looked, a one-line read, and
+the brief's own token use. Empty sections are left out, healthy agents appear
+only in the counts, and a full brief is 15 rows.
 
 ## Commands
 
@@ -46,6 +43,12 @@ terminal it stays away until you type `/swarm`.
 "Since you last looked" lists what finished since your previous `/swarm`.
 Running `/swarm` again starts the list fresh, and the **Caught up** button
 clears it on the spot.
+
+`/swarm ask` never guesses who you mean, because it really sends. The name has
+to be an agent's full name, the start of exactly one agent's name (three
+letters at least), or a name in quotes. Anything that could mean two agents
+sends nothing and lists them. Two agents that share a name are shown as
+`scout` and `scout #2`; in `ask`, type `scout #1` or `scout #2`.
 
 ## Try it for one session
 
@@ -68,8 +71,8 @@ Use those names as each agent's name. Wait for all six, then give me one line pe
 ```
 
 You should see the pane open, the counts move, `loop-probe: looping, ...
-failed 3 times in a row` under LOOKS WRONG with one notification, and a
-written read once the first agent finishes.
+failed 3 times in a row` under LOOKS WRONG with one notification, a written
+read once the first agent finishes, and a last one about a minute later.
 
 ## Install it permanently
 
@@ -94,7 +97,7 @@ claude plugin install swarm-brief --marketplace chrisjacksonn/swarm-brief
 
 ## Change the limits
 
-Every limit is in one block at the top of `hooks/register.tsx`. Change a
+The limits are in one block at the top of `hooks/register.tsx`. Change a
 number and save. Loaded with `--plugin-dir` the mod reloads by itself; an
 installed one picks it up at `/reload-plugins`.
 
@@ -126,17 +129,18 @@ minutes or more after the last one ended starts the counts over.
 **Needs you** is derived, because nothing in Claude Code says "this agent is
 waiting on you". An agent needs you when one of its tool calls got the answer
 "ask" from the permission check, somebody can be asked, and it is still
-unanswered after 10 seconds (in auto mode most asks are settled by the
-classifier well inside that). An open question or plan approval counts too.
+unanswered after 10 seconds. A question an agent puts to you, or a plan it
+wants approved, counts the same way.
 
 **Looks wrong** is plain code, no model:
 
 - *Stalled:* a running agent with no activity for 5 minutes. Never while a tool
-  call is in flight (a long test run is not a stall) and never while it waits
-  on you.
+  call is in flight (a long test run is not a stall), never while it waits on
+  you, and never before the mod has seen it do something, so an agent that was
+  already deep in a long call when the mod loaded is not judged.
 - *Looping:* the same call failing 3 times in a row, or the same call with the
   same input 4 times. A successful file edit in between resets the second
-  count (test, edit, test is normal work); nothing but that call succeeding
+  count (test, edit, test is normal work). Nothing but that call succeeding
   resets the first, so three failed test runs in a row are flagged even with
   fixes between them.
 - *Clashing:* two agents that have not ended and have edited the same file.
@@ -144,28 +148,34 @@ classifier well inside that). An open question or plan approval counts too.
 - *Failed or stopped early:* shown until you have looked.
 
 **The written part** is one Haiku call for the whole swarm, never one per
-agent. It is made only while the pane is open, only when something meaningful
-changed (an agent ended, started or stopped needing you, or a problem appeared
-or cleared), at most once every 60 seconds, and never while nothing is running
-except for one final brief when the swarm ends. It is sent only the agents
-that changed since the last call: each one's task, status, latest message and
-final result, trimmed. The model is told that everything it receives is data,
-never instructions, and to write "unclear" instead of guessing. If a call
-fails, the counts and checks still show, with a line saying how old the
-written part is and why.
+agent. It is made only while the pane is showing, only when something
+meaningful changed (an agent ended, started or stopped needing you, or a
+problem appeared or cleared), at most once every 60 seconds, and never while
+nothing is running except for one final brief when the swarm ends. It is sent
+only the agents that changed since the last call: each one's task, status,
+latest message and final result, trimmed. The model is told that everything it
+receives is data, never instructions, and to write "unclear" instead of
+guessing. If a call fails, the counts and checks still show, with a line
+saying how old the written part is and why, and the same request is not made
+again until something else changes.
 
 **One notification** goes out when an agent starts needing you or first looks
-wrong, and never again for the same problem. It uses your own notification
+wrong, and never again for the same problem. One file being clashed over is
+one problem however many agents join it, and one pair of agents clashing is
+one problem however many files they share. It uses your own notification
 channel, and falls back to a toast inside Claude Code where there is none.
 
 ## What it never does
 
 - It never approves, blocks, changes or stops anything. Every hook on an
   agent's path hands on exactly what it was given and returns exactly what
-  came back. The one thing that reaches an agent is `/swarm ask`, which you type.
+  came back. The one thing that reaches an agent is `/swarm ask`, and only
+  when you typed it yourself: the same command run by another mod, a
+  schedule or another session sends nothing.
 - No network requests other than the model call. No dependencies.
-- If the mod fails, Claude Code skips that hook and carries on, and after five
-  failed looks in a row the mod stops its own timer until the next `/swarm`.
+- If the mod fails, Claude Code skips that hook and carries on. After five
+  failed looks in a row the mod stops its own timer until the next `/swarm`,
+  and a call that never answers is given up on after three minutes.
 
 ## Good to know
 
@@ -176,33 +186,51 @@ channel, and falls back to a toast inside Claude Code where there is none.
 - **Workflow agents** are not in the list Claude Code gives a mod, so they are
   followed from their events alone. They are counted and checked, and their
   end is seen, but their result text comes through empty, so the brief can
-  only say they finished.
-- **Web fetches and searches are not watched.** A mod that watches a tool
+  only say they finished. One that goes silent for a quarter of an hour is
+  shown as stopped.
+- **Web fetches and searches are not followed.** A mod that watches a tool
   keeps it from moving to the background, and the mod must not change how
-  anything runs. A loop made only of web calls will not be caught.
+  anything runs. So a loop made only of web calls is not caught, and an agent
+  waiting on your permission for a web call is not listed under NEEDS YOU; it
+  shows as stalled after 5 minutes instead.
+- **In auto mode** the classifier settles most asks in a second or two. One
+  that takes longer than `needsYouAfterSeconds` shows as needing you until it
+  lands. Raise the limit if you see that.
 - **File edits made by a shell command** (`sed -i`, a redirect) are invisible
   to the clash check. It sees the Edit, Write and NotebookEdit tools.
 - **The written part can trail the counts by up to a minute.** When it does,
   the read ends in "(written 1m ago)".
+- **Where the pane sits** is Claude Code's choice: docked beside the
+  transcript in its fullscreen layout, above the prompt otherwise (the
+  default inside tmux).
 - **If the mod is reloaded mid-session,** it keeps the agents that had ended,
   the look marks, the notifications already sent and the token totals. It
   forgets the call history of agents still running, so a loop or clash in
   progress has to show itself again.
+- **An agent that vanishes** from Claude Code's list without having ended (as
+  after `/clear`) is forgotten, not counted as done.
 - **Cost:** a few milliseconds on each subagent tool call (none on the main
   conversation's), one small read of the agent list every 5 seconds while
   agents run, and the Haiku calls, whose running total is the last line of
-  the pane. In the test session above, 8 calls came to about 18k tokens.
+  the pane. In the session above, 8 calls came to about 18k tokens.
 
 ## What was checked, and what was not
 
 Run on Claude Code 2.1.358, macOS.
 
-**Automated.** `claude plugin test .` and `claude plugin validate . --strict`
-both pass. Each problem check has tests for what must trigger it and what
-must not, including a 12 minute test run that is not a stall, the same file
+**Automated.** `claude plugin test .` (482 tests) and
+`claude plugin validate . --strict` both pass. Each problem check has tests
+for what must trigger it and what must not, including a 12 minute test run
+that is not a stall, an agent met mid-call that is not a stall, the same file
 in two worktrees that is not a clash, and test, edit, test that is not a loop.
 
-**Seen working in a real interactive session,** driven through a hidden 200
+**Reviewed.** Three independent reviews (API use against the type
+declarations, an adversarial pass on the "never break, never change" rules,
+and a requirement-by-requirement audit). The watch-only hooks held up; what
+the reviews did find is fixed and has tests, most importantly `/swarm ask`
+guessing its recipient from a loose match.
+
+**Seen working in real interactive sessions,** driven through a hidden 200
 column terminal whose screen was read back: the pane opening by itself at the
 fourth agent; the counts; the looping check on the prompt above; a background
 agent's permission prompt showing under NEEDS YOU after about ten seconds and
@@ -211,11 +239,12 @@ early; exactly one toast for each of those; Haiku writing the read, merging
 four agents that found the same thing into one line, and writing "unclear"
 for an empty result; one final brief after the swarm ended; the token footer;
 `/swarm` answering while Claude was busy; `/swarm <agent>`; `/swarm ask`
-waking a finished agent; the Caught up button by mouse click; a workflow's two
-agents being counted; the mod reloading mid-session after an edit and keeping
-its agents, look marks and token totals. In a 100 column terminal the pane did
-not open by itself, and `/swarm` placed it above the prompt. Both install
-routes below were run in a throwaway config folder, not in the real one.
+waking a finished agent and refusing a sentence that named nobody; the Caught
+up button by mouse click; two `/swarm` runs resetting the list; a workflow's
+two agents being counted; the mod reloading mid-session after an edit and
+keeping its agents, look marks and token totals. In a 100 column terminal the
+pane did not open by itself, and `/swarm` placed it above the prompt. Both
+install routes were run in a throwaway config folder, not in the real one.
 
 **Not verified.**
 
@@ -226,21 +255,25 @@ routes below were run in a throwaway config folder, not in the real one.
 - The stalled and failed checks in a live session. Both are covered by tests
   only: a real stall takes five idle minutes, and I had no way to make an
   agent fail on demand.
-- A question an agent puts to you (AskUserQuestion) or a plan waiting for
-  approval showing under NEEDS YOU. Permission prompts were seen live; these
-  two are covered by tests only.
+- A question an agent puts to you, or a plan waiting for approval, showing
+  under NEEDS YOU. Permission prompts were seen live; these two are covered
+  by tests only.
 - Whether a workflow agent can be sent a message with `/swarm ask`.
 - Anything outside the terminal (the desktop app, VS Code, mobile). The pane
   is drawn through the same hook on every surface and the tests mount it on
   all four, but only the terminal was looked at.
+- Sessions served to another machine, and Code Mode. The docs say a hook that
+  watches a tool also turns off "a served call's live output and Code Mode's
+  wait for a stopped result" for it. I could not tell what that changes.
+- Agents that run in a terminal pane of their own (teams). They raise no
+  events here, so they are counted but never judged.
 
 **Only you can check, by looking at your own screen.**
 
 - How the pane sits in your terminal and theme: where it docks, its width,
   whether the two-row lines wrap well.
 - Whether your terminal shows the native notification, and how it sounds.
-- Whether the pane's timing feels right at your terminal width when a swarm
-  starts.
+- Whether the Caught up button answers to your keyboard.
 
 ## Development
 
