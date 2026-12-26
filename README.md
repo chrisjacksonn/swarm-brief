@@ -7,22 +7,22 @@ one by one.
 The pane, from a real test session on Claude Code 2.1.358 (line wraps removed):
 
 ```
-9 agents: 6 done, 2 working, 0 need you, 1 stopped
+7 agents: 3 done, 3 working, 1 needs you
+NEEDS YOU
+deployer: wants to run touch needs-you-probe.txt (1m)
 LOOKS WRONG
-long-nap: stopped early, after <1m of work
-writer-a + writer-b: clashing, both edited notes.txt
-SINCE YOU LAST LOOKED (7M AGO)
-nap-1 + nap-2 + nap-3 + nap-4: Sleep task finished with result 'done'; no other output reported.
-count:docs: File count under docs/ finished; no count value was reported in the result.
-count:src: File count under src/ finished; its final result is empty, so the count is unclear.
-Off track: writer-a and writer-b are clashing over notes.txt; 3 agents still working, none needs you directly.
-[ Caught up ]  brief: 8 calls, 16k in / 2.1k out tokens
+auth-tests: looping, `ls auth.spec.ts` failed 4 times in a row
+SINCE YOU LAST LOOKED (1M AGO)
+readme-gist: Summarized README: Tiny Shop is a toy storefront that lists products, takes orders and prints…
+docs-count-b + docs-count-a: ls docs lists 3 files: big-notes.txt, orders.md and products.md. Ran once, no file…
+Off track: deployer needs you to approve touch needs-you-probe.txt, and auth-tests is looping on a failing ls command.
+[ Caught up ]  brief: 2 calls, 4.4k in / 315 out tokens
 ```
 
-Top to bottom: the counts, who needs you (nobody did here), what looks wrong
-with the evidence, what finished since you last looked, a one-line read, and
-the brief's own token use. Empty sections are left out, healthy agents appear
-only in the counts, and a full brief is 15 rows.
+Top to bottom: the counts, who needs you, what looks wrong with the evidence,
+what finished since you last looked, a one-line read, and the brief's own
+token use. Empty sections are left out, healthy agents appear only in the
+counts, and a full brief is 15 rows.
 
 ## Commands
 
@@ -126,10 +126,10 @@ check off.
 ## How it decides
 
 **Counts** cover the current swarm: every subagent and teammate Claude Code
-lists, nested ones included, plus workflow agents. A teammate resting between
-two turns is counted as idle, not as working, and one that is dismissed after
-its work as done. A swarm that starts 30 minutes or more after the last one
-ended starts the counts over.
+lists, nested ones included, plus workflow agents. An agent that finished its
+turn and rests until it is sent more work (a teammate, or an agent spawned with
+a name) counts as done, and as working again once it is. A swarm that starts
+30 minutes or more after the last one ended starts the counts over.
 
 **Needs you** is derived, because nothing in Claude Code says "this agent is
 waiting on you". An agent needs you when one of its tool calls got the answer
@@ -166,6 +166,10 @@ only the agents that changed since the last call: each one's task, status,
 latest message and final result, trimmed. The model is told that everything it
 receives is data, never instructions, and to write "unclear" instead of
 guessing.
+
+The model words the read, but whether the swarm is on track is the checks' to
+say. Where its last read says the opposite of what they see now, a plain line
+of their own ("Off track: 1 thing needs you.") stands in until the next call.
 
 When more agents finished than fit in one call, the rest go into the next one.
 The final brief stays a single call: an agent it had no room for shows the
@@ -223,6 +227,8 @@ is none.
   to the clash check. It sees the Edit, Write and NotebookEdit tools.
 - **The written part can trail the counts by up to a minute.** When it does,
   the read ends in "(written 1m ago)".
+- **An agent woken by a message** while nothing else runs can show as done for
+  up to 30 seconds, until the next read of the list or its first tool call.
 - **Where the pane sits** is Claude Code's choice: docked beside the
   transcript in its fullscreen layout, above the prompt otherwise (the
   default inside tmux).
@@ -244,7 +250,7 @@ is none.
 
 Run on Claude Code 2.1.358, macOS.
 
-**Automated.** `claude plugin test .` (639 tests) and
+**Automated.** `claude plugin test .` (644 tests) and
 `claude plugin validate . --strict` both pass. Each problem check has tests
 for what must trigger it and what must not, including a 12 minute test run
 that is not a stall, an agent met mid-call that is not a stall, the same file
@@ -252,10 +258,11 @@ in two worktrees that is not a clash, and test, edit, test that is not a loop.
 
 **Fuzzed.** Random sequences of spawns, calls, asks, endings, wakes, sleeps and
 reloads were run against a small model of the engine, with the counts, lists,
-notifications and model calls checked after every step: 580 runs, with one
-known difference (the dropped workflow agent described above). The name
-matching of `/swarm ask` took over a million random lines, and none went to an
-agent it should not have.
+notifications and model calls checked after every step: 900 sequences, 600 of
+them with two reloads each. The only differences were the two described under
+"Good to know": the dropped workflow agent (52 times) and the late read of an
+agent woken by a message (once). The name matching of `/swarm ask` took over a
+million random lines, and none went to an agent it should not have.
 
 **Reviewed.** Three reviews while it was built, a full code review of the
 finished mod with every finding reproduced by running it, and an independent
@@ -284,10 +291,10 @@ column terminal whose screen was read back:
   resetting the list, `/swarm <agent>` showing paths like `src/__tests__/` and
   `*.ts` letter for letter, `/swarm ask` waking a finished agent and refusing
   a sentence that named nobody.
-- *Other agents:* a workflow's two agents, and a team of two that went idle,
+- *Other agents:* a workflow's two agents, and a team of two that finished,
   answered a follow-up and were dismissed.
-- *A reload* after an edit in the middle of a session, keeping its agents,
-  look marks and token totals.
+- *A reload* after an edit in the middle of a session, with a permission
+  prompt open: still listed, not announced again, gone once approved.
 
 Both install routes were run in a throwaway config folder, not in the real one.
 
