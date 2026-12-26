@@ -4,7 +4,7 @@
 
 import type { Agent, Finding, Limits, Line, Problem, Tokens, Written } from '../types'
 
-import { finishedAt, openAsks } from './agents'
+import { finishedAt, openAsks, outcome } from './agents'
 import { clean, hash } from './text'
 
 // The model counts characters loosely, so it is asked for a little less than is kept.
@@ -45,7 +45,7 @@ const PRINT_ANSWER = 500
  */
 export function fingerprint(agent: Agent, latest: string): string {
   if (finishedAt(agent) !== undefined) {
-    return hash(`${agent.state}|${(agent.answer ?? '').slice(0, PRINT_ANSWER)}`)
+    return hash(`${outcome(agent)}|${(agent.answer ?? '').slice(0, PRINT_ANSWER)}`)
   }
 
   // The model is not told which active state an agent is in, so moving between them is no news.
@@ -206,7 +206,7 @@ export function swarmSignature(input: {
     const at = finishedAt(agent)
 
     if (at !== undefined) {
-      ended.push(`${agent.id}:${agent.state}:${at}`)
+      ended.push(`${agent.id}:${outcome(agent)}:${at}`)
     }
 
     for (const ask of openAsks(agent, input.limits, input.now)) {
@@ -218,6 +218,43 @@ export function swarmSignature(input: {
 
   // Each list is sorted, so the order things arrive in never matters.
   return JSON.stringify({ ended: ended.sort(), asks: asks.sort(), problems: problems.sort() })
+}
+
+/**
+ * Whether the swarm holds something worth a new brief that the last one was
+ * not made for: an agent finished, or what needs the person or looks wrong is
+ * not what it was. An agent that is back at work, or gone, is not: there is
+ * nothing new to say of it yet.
+ */
+export function hasNews(signature: string, writtenFor: string): boolean {
+  const current = readSignature(signature)
+  const before = readSignature(writtenFor)
+
+  if (current === null || before === null) {
+    // Spelled by an earlier version of the mod: all there is to go by is whether it is the same.
+    return signature !== writtenFor
+  }
+
+  const known = new Set(before.ended)
+
+  return (
+    current.ended.some(entry => !known.has(entry)) ||
+    current.asks.join() !== before.asks.join() ||
+    current.problems.join() !== before.problems.join()
+  )
+}
+
+/** A `swarmSignature` as the lists it was made of, or null for anything else. */
+function readSignature(signature: string): { ended: unknown[]; asks: unknown[]; problems: unknown[] } | null {
+  const value = parseJson(signature)
+
+  if (!isRecord(value)) {
+    return null
+  }
+
+  const { ended, asks, problems } = value
+
+  return Array.isArray(ended) && Array.isArray(asks) && Array.isArray(problems) ? { ended, asks, problems } : null
 }
 
 /**

@@ -960,6 +960,95 @@ describe('turns', () => {
     expect(agentOf(t, 'a2').endedAt).toBe(T0 + MINUTE)
   })
 
+  describe('a teammate that is dismissed', () => {
+    const GOODBYE = call('bye', 'SendMessage', {
+      to: 'team-lead',
+      message: { type: 'shutdown_response', request_id: 'shutdown-1', approve: true },
+    })
+    const ABORTED: TurnEndNote = { answer: '', reason: 'aborted' }
+
+    /** One that finished its work at T0 + 1 minute and has rested since. */
+    function rested(): Tracker {
+      const t = synced(listed())
+
+      noteTurnEnd(t, 'a1', { answer: 'docs holds 3 files.', reason: 'answer' }, T0 + MINUTE)
+      syncList(t, [listed({ status: 'idle' })], LIMITS, T0 + MINUTE + SECOND)
+
+      return t
+    }
+
+    function expectDone(t: Tracker): void {
+      // Now, and at a later look, when the list may still show it as killed.
+      for (const at of [T0 + 6 * MINUTE, T0 + 7 * MINUTE]) {
+        expect(agentOf(t).state).toBe('completed')
+        expect(agentOf(t).answer).toBe('docs holds 3 files.')
+        expect(agentOf(t).endedAt).toBe(T0 + MINUTE)
+        expect(activeCount(t)).toBe(0)
+
+        syncList(t, [listed({ status: 'killed' })], LIMITS, at)
+      }
+    }
+
+    test('has done its work, though the engine calls it killed', () => {
+      const t = rested()
+
+      noteCallStart(t, 'a1', GOODBYE, T0 + 5 * MINUTE)
+      noteCallEnd(t, 'a1', 'bye', false, T0 + 5 * MINUTE)
+      noteTurnEnd(t, 'a1', ABORTED, T0 + 5 * MINUTE)
+      syncList(t, [listed({ status: 'killed' })], LIMITS, T0 + 5 * MINUTE + SECOND)
+
+      expectDone(t)
+    })
+
+    test('the same when a look saw it at work on its goodbye, or never saw it again', () => {
+      for (const last of [[listed({ status: 'killed' as const })], []]) {
+        const t = rested()
+
+        syncList(t, [listed({ status: 'running' })], LIMITS, T0 + 5 * MINUTE)
+
+        expect(Object.keys(agentOf(t))).not.toContain('answer')
+
+        noteCallStart(t, 'a1', GOODBYE, T0 + 5 * MINUTE + SECOND)
+        noteTurnEnd(t, 'a1', ABORTED, T0 + 5 * MINUTE + SECOND)
+        syncList(t, last, LIMITS, T0 + 5 * MINUTE + 2 * SECOND)
+
+        expectDone(t)
+      }
+    })
+
+    test('the same when it was ended while it rested, with no goodbye heard', () => {
+      const t = rested()
+
+      syncList(t, [listed({ status: 'killed' })], LIMITS, T0 + 5 * MINUTE)
+
+      expectDone(t)
+    })
+
+    test('one that is stopped in the middle of its work was stopped early', () => {
+      const t = rested()
+      const refusal = call('no', 'SendMessage', { message: { type: 'shutdown_response', approve: false } })
+
+      syncList(t, [listed({ status: 'running' })], LIMITS, T0 + 5 * MINUTE)
+      noteCallStart(t, 'a1', refusal, T0 + 5 * MINUTE)
+      noteCallEnd(t, 'a1', 'no', false, T0 + 5 * MINUTE)
+      noteTurnEnd(t, 'a1', ABORTED, T0 + 6 * MINUTE)
+      syncList(t, [listed({ status: 'killed' })], LIMITS, T0 + 6 * MINUTE + SECOND)
+
+      expect(agentOf(t).state).toBe('killed')
+      expect(agentOf(t).endedAt).toBe(T0 + 6 * MINUTE + SECOND)
+    })
+
+    test('one that goes on working after all is followed again', () => {
+      const t = rested()
+
+      noteCallStart(t, 'a1', GOODBYE, T0 + 5 * MINUTE)
+      noteCallStart(t, 'a1', bash('npm test'), T0 + 6 * MINUTE)
+      syncList(t, [listed({ status: 'killed' })], LIMITS, T0 + 7 * MINUTE)
+
+      expect(agentOf(t).state).toBe('killed')
+    })
+  })
+
   test('a rest nobody heard begin starts at the look that sees it', () => {
     const t = synced(listed({ isUnseen: true }))
 

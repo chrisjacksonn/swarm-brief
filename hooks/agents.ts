@@ -18,6 +18,18 @@ export function isActive(agent: Agent): boolean {
 }
 
 /**
+ * How an agent that has finished something came out. A teammate that rests
+ * after a turn and one that was dismissed later have both done their work.
+ */
+export function outcome(agent: Agent): 'done' | 'failed' | 'stopped' {
+  if (agent.state === 'failed') {
+    return 'failed'
+  }
+
+  return agent.state === 'killed' ? 'stopped' : 'done'
+}
+
+/**
  * When an agent last finished something, as news: the end of its run, or for
  * one that rests between turns the end of its latest turn. Undefined while it
  * is at work.

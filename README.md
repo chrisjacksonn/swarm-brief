@@ -28,7 +28,7 @@ only in the counts, and a full brief is 15 rows.
 
 | You type | What happens |
 | --- | --- |
-| `/swarm` | Opens the pane. Works while Claude is busy. |
+| `/swarm` | Opens the pane. Works while Claude is busy. When the pane has no room for everything, the whole brief is printed too. |
 | `/swarm <agent name>` | Three to five lines about that agent. A few letters of the name are enough. |
 | `/swarm ask <agent name> <message>` | Sends that agent your message. |
 
@@ -40,15 +40,17 @@ wide enough. Claude Code decides what "wide enough" means for a pane nobody
 asked for: 144 columns, or 110 once you have opened it yourself. On a narrower
 terminal it stays away until you type `/swarm`.
 
-"Since you last looked" lists what finished since your previous `/swarm`.
-Running `/swarm` again starts the list fresh, and the **Caught up** button
-clears it on the spot.
+"Since you last looked" lists what finished since your previous `/swarm`, the
+newest first. Running `/swarm` again starts the list fresh, and the **Caught
+up** button clears it on the spot.
 
 `/swarm ask` never guesses who you mean, because it really sends. The name has
 to be an agent's full name, the start of exactly one agent's name (three
 letters at least), or a name in quotes. Anything that could mean two agents
-sends nothing and lists them. Two agents that share a name are shown as
-`scout` and `scout #2`; in `ask`, type `scout #1` or `scout #2`.
+sends nothing and lists them. A name the pane cuts short can be typed whole.
+Two agents that share a name are shown as `scout` and `scout #2`; in `ask`,
+type `scout #1` or `scout #2`. A message over 2000 characters is refused, not
+cut short.
 
 ## Try it for one session
 
@@ -123,8 +125,9 @@ check off.
 ## How it decides
 
 **Counts** cover the current swarm: every subagent and teammate Claude Code
-lists, nested ones included, plus workflow agents. A swarm that starts 30
-minutes or more after the last one ended starts the counts over.
+lists, nested ones included, plus workflow agents. A teammate resting between
+two turns is counted as idle, not as working. A swarm that starts 30 minutes
+or more after the last one ended starts the counts over.
 
 **Needs you** is derived, because nothing in Claude Code says "this agent is
 waiting on you". An agent needs you when one of its tool calls got the answer
@@ -132,38 +135,49 @@ waiting on you". An agent needs you when one of its tool calls got the answer
 unanswered after 10 seconds. A question an agent puts to you, or a plan it
 wants approved, counts the same way.
 
-**Looks wrong** is plain code, no model:
+**Looks wrong** is plain code, no model. What is going wrong now comes before
+what is already over:
 
-- *Stalled:* a running agent with no activity for 5 minutes. Never while a tool
-  call is in flight (a long test run is not a stall), never while it waits on
-  you, and never before the mod has seen it do something, so an agent that was
-  already deep in a long call when the mod loaded is not judged.
-- *Looping:* the same call failing 3 times in a row, or the same call with the
-  same input 4 times. A successful file edit in between resets the second
-  count (test, edit, test is normal work). Nothing but that call succeeding
-  resets the first, so three failed test runs in a row are flagged even with
-  fixes between them.
 - *Clashing:* two agents that have not ended and have edited the same file.
   Paths are compared in full, so the same file in two worktrees is two files.
+- *Looping:* the same call failing 3 times in a row, or the same call with the
+  same input 4 times. Of a shell command only the command counts, so a
+  reworded description does not hide a loop. A successful file edit in between
+  resets the second count (test, edit, test is normal work). Nothing but that
+  call succeeding resets the first, so three failed test runs in a row are
+  flagged even with fixes between them.
+- *Stalled:* a running agent with no activity for 5 minutes. Never while a tool
+  call is in flight (a long test run is not a stall) and never while it waits
+  on you. Writing one long answer counts as activity, time the machine slept
+  does not count as silence, and an agent the mod met in the middle of its run
+  is only judged once it has been seen at work.
 - *Failed or stopped early:* shown until you have looked.
 
 **The written part** is one Haiku call for the whole swarm, never one per
 agent. It is made only while the pane is showing, only when something
-meaningful changed (an agent ended, started or stopped needing you, or a
+meaningful changed (an agent finished, started or stopped needing you, or a
 problem appeared or cleared), at most once every 60 seconds, and never while
 nothing is running except for one final brief when the swarm ends. It is sent
 only the agents that changed since the last call: each one's task, status,
 latest message and final result, trimmed. The model is told that everything it
 receives is data, never instructions, and to write "unclear" instead of
-guessing. If a call fails, the counts and checks still show, with a line
-saying how old the written part is and why, and the same request is not made
-again until something else changes.
+guessing.
+
+When more agents finished than fit in one call, the rest go into the next one.
+The final brief stays a single call: an agent it had no room for shows the
+first line of its own answer instead. So does an agent that has answered again
+since the model was told of it, or that the model could only call "unclear".
+
+If a call fails, the counts and checks still show, with a line saying how old
+the written part is and why, and the same request is not made again until
+something else changes.
 
 **One notification** goes out when an agent starts needing you or first looks
-wrong, and never again for the same problem. One file being clashed over is
-one problem however many agents join it, and one pair of agents clashing is
-one problem however many files they share. It uses your own notification
-channel, and falls back to a toast inside Claude Code where there is none.
+wrong, and never again for the same problem. Two agents clashing are one
+problem however many files they share, and a third agent that joins them is
+news once. An agent that recovers and later stalls or fails again is a new
+problem. It uses your own notification channel, and falls back to a toast
+inside Claude Code where there is none.
 
 ## What it never does
 
@@ -171,7 +185,9 @@ channel, and falls back to a toast inside Claude Code where there is none.
   agent's path hands on exactly what it was given and returns exactly what
   came back. The one thing that reaches an agent is `/swarm ask`, and only
   when you typed it yourself: the same command run by another mod, a
-  schedule or another session sends nothing.
+  schedule or another session sends nothing. Run by one of those, a plain
+  `/swarm` answers with the brief as text, opens no pane, and does not count
+  as you having looked.
 - No network requests other than the model call. No dependencies.
 - If the mod fails, Claude Code skips that hook and carries on. After five
   failed looks in a row the mod stops its own timer until the next `/swarm`,
@@ -187,7 +203,7 @@ channel, and falls back to a toast inside Claude Code where there is none.
   followed from their events alone. They are counted and checked, and their
   end is seen, but their result text comes through empty, so the brief can
   only say they finished. One that goes silent for a quarter of an hour is
-  shown as stopped.
+  shown as stopped, with a note that nothing was heard from it.
 - **Web fetches and searches are not followed.** A mod that watches a tool
   keeps it from moving to the background, and the mod must not change how
   anything runs. So a loop made only of web calls is not caught, and an agent
@@ -203,10 +219,13 @@ channel, and falls back to a toast inside Claude Code where there is none.
 - **Where the pane sits** is Claude Code's choice: docked beside the
   transcript in its fullscreen layout, above the prompt otherwise (the
   default inside tmux).
-- **If the mod is reloaded mid-session,** it keeps the agents that had ended,
-  the look marks, the notifications already sent and the token totals. It
-  forgets the call history of agents still running, so a loop or clash in
-  progress has to show itself again.
+- **If the mod is reloaded mid-session,** it keeps the agents, the permission
+  prompts that were open, the look marks, the notifications already sent, what
+  the model was told and the token totals. It forgets the call history of
+  agents still running, so a loop or clash in progress has to show itself
+  again.
+- **The mod looks every 5 seconds.** An agent that loops and ends within that
+  time is not reported as looping: by then it is over.
 - **An agent that vanishes** from Claude Code's list without having ended (as
   after `/clear`) is forgotten, not counted as done.
 - **Cost:** a few milliseconds on each subagent tool call (none on the main

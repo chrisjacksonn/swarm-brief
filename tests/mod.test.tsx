@@ -468,6 +468,51 @@ describe('counts', () => {
     expect(await drawn($)).not.toMatch(/The parser is ported/)
   })
 
+  test('a teammate that is dismissed after its work is done, not stopped early', async ($, on) => {
+    const w = world(on)
+    const mate = { kind: 'in_process_teammate' as const, type: 'teammate', model: 'test-model' }
+
+    await start($)
+    await spawn($, w, 'ann')
+    change(w, 'ann', mate)
+    await answer($, 'ann', 'docs holds 3 files.')
+    change(w, 'ann', { status: 'idle' })
+    w.pane = 'drawn'
+    await w.clock.advance(MINUTE)
+
+    const calls = w.prompts.length
+
+    // Asked to go, it wakes, agrees, and its loop is ended.
+    change(w, 'ann', { status: 'running' })
+    await w.clock.advance(5 * SECOND)
+    await $.tool.call({
+      tool: 'SendMessage',
+      to: 'team-lead',
+      // An object here, though the tool's declared type knows a text alone.
+      message: { type: 'shutdown_response', request_id: 'shutdown-1', approve: true } as unknown as string,
+      agentId: idOf('ann'),
+    })
+    await $.turn.complete({
+      answer: '',
+      durationMs: 5,
+      isAborted: true,
+      turnId: 'turn-bye',
+      agentId: idOf('ann'),
+      reason: 'aborted',
+    })
+    change(w, 'ann', { status: 'killed' })
+    await w.clock.advance(3 * MINUTE)
+
+    const pane = await drawn($)
+
+    expect(pane).toMatch(/1 agent: 1 done, 0 working, 0 need you/)
+    expect(pane).toMatch(/ann: docs holds 3 files\./)
+    expect(pane).not.toMatch(/LOOKS WRONG/)
+    expect(w.notified).toEqual([])
+    // Nothing the brief says has changed, so the model is not called for it.
+    expect(w.prompts).toHaveLength(calls)
+  })
+
   test('a teammate in a terminal pane of its own is counted and never judged', async ($, on) => {
     const w = world(on)
 
@@ -1344,6 +1389,8 @@ describe('the written part', () => {
     await w.clock.advance(MINUTE)
 
     expect(w.prompts).toHaveLength(2)
+    // The model is not handed its own outdated finding: given it, it repeats it.
+    expect(JSON.parse(w.prompts[1] ?? '{}')).toMatchObject({ previous_findings: [], finished: ['dep-scan'] })
     expect(await drawn($)).toMatch(/dep-scan: 4\.17\.21 is the safe lodash/)
   })
 

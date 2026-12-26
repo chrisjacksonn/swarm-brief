@@ -327,6 +327,18 @@ export function noteCallStart(t: Tracker, agentId: string, note: CallNote, now: 
     return
   }
 
+  if (isFarewell(note)) {
+    // A teammate that is asked to go is woken for that alone. It is no new
+    // work, and the end that follows is no early one.
+    agent.isDismissed = true
+    agent.lastActivityAt = now
+
+    return
+  }
+
+  // Any other call means it stayed after all.
+  delete agent.isDismissed
+
   if (isEnded(agent) || agent.turnEndedAt !== undefined) {
     // A call after a turn has ended proves it is at work on the next one.
     startTurn(t, agent, now)
@@ -411,7 +423,8 @@ export function noteCallEnd(t: Tracker, agentId: string, callId: string, failed:
 export function noteTurnEnd(t: Tracker, agentId: string, end: TurnEndNote, now: number): void {
   const agent = t.agents.get(agentId)
 
-  if (agent === undefined) {
+  // The turn in which a teammate agreed to go says nothing: the one before it stands.
+  if (agent === undefined || agent.isDismissed === true) {
     return
   }
 
@@ -479,7 +492,9 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
 
   for (const agent of [...t.agents.values()]) {
     if (agent.isListed && !seen.has(agent.id) && !isEnded(agent)) {
-      if (agent.endReason === undefined) {
+      if (agent.isDismissed === true) {
+        leave(agent, now)
+      } else if (agent.endReason === undefined) {
         // Gone from the list with no word of how it ended (a cleared
         // conversation, say). Nothing true can be said of it, so it is
         // forgotten and not counted as done.
@@ -565,6 +580,18 @@ function updateListed(t: Tracker, agent: Agent, entry: Listed, now: number): voi
 
   agent.state = readState(entry.status) ?? before
 
+  if (agent.state === 'killed' && (agent.isDismissed === true || before === 'idle')) {
+    // Sent home after its work was done, which the engine calls killed too,
+    // and goes on calling so at every look from here on.
+    if (ENDED.has(before)) {
+      agent.state = before
+    } else {
+      leave(agent, now)
+    }
+
+    return
+  }
+
   if (isEnded(agent)) {
     if (!ENDED.has(before)) {
       closeRun(agent, endedAt)
@@ -606,6 +633,32 @@ function updateListed(t: Tracker, agent: Agent, entry: Listed, now: number): voi
  */
 function endOf(agent: Agent, now: number): number {
   return agent.state === 'idle' ? (agent.turnEndedAt ?? now) : now
+}
+
+/**
+ * A teammate is gone after its work was done: it was dismissed. It finished
+ * when its last turn of work did, with the answer it gave then, so its going
+ * is no news of its own.
+ */
+function leave(agent: Agent, now: number): void {
+  const { lastTurn } = agent
+
+  if (agent.turnEndedAt === undefined && lastTurn !== undefined) {
+    // Seen at work once more, on nothing but the goodbye: back to the turn before.
+    agent.turnEndedAt = lastTurn.endedAt
+
+    if (lastTurn.answer !== undefined) {
+      agent.answer = lastTurn.answer
+    }
+
+    if (lastTurn.endReason !== undefined) {
+      agent.endReason = lastTurn.endReason
+    }
+  }
+
+  agent.isDismissed = true
+  agent.state = endState(agent.endReason)
+  closeRun(agent, agent.turnEndedAt ?? now)
 }
 
 /** Whether the mod can hear an agent's loop, as the list says it. */
@@ -734,6 +787,16 @@ function closeRun(agent: Agent, endedAt: number): void {
  * ending, not its answer. It counts in the swarm that is current now.
  */
 function startTurn(t: Tracker, agent: Agent, now: number): void {
+  if (agent.turnEndedAt !== undefined && !isEnded(agent)) {
+    const { answer, endReason } = agent
+
+    agent.lastTurn = {
+      endedAt: agent.turnEndedAt,
+      ...(answer === undefined ? {} : { answer }),
+      ...(endReason === undefined ? {} : { endReason }),
+    }
+  }
+
   agent.state = 'running'
   agent.lastActivityAt = now
   delete agent.endedAt
@@ -745,6 +808,13 @@ function startTurn(t: Tracker, agent: Agent, now: number): void {
   if (agent.swarm < t.swarm) {
     agent.swarm = t.swarm
   }
+}
+
+/** True for the call with which a teammate agrees to be shut down. */
+function isFarewell(note: CallNote): boolean {
+  const message = note.tool === 'SendMessage' && isRecord(note.input) ? note.input.message : undefined
+
+  return isRecord(message) && message.type === 'shutdown_response' && message.approve === true
 }
 
 /** Opens the ask of a call, once: asked again, it is still the same ask. */

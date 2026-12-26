@@ -8,6 +8,7 @@ import {
   buildRequest,
   decideWrite,
   fingerprint,
+  hasNews,
   owedCount,
   parseReply,
   pickChanges,
@@ -286,6 +287,47 @@ describe('swarmSignature', () => {
     ]
 
     expect(signature([...agents].reverse(), [CLASHING, STALLED])).toBe(signature(agents, [STALLED, CLASHING]))
+  })
+})
+
+describe('hasNews', () => {
+  const first = agent({ id: 'a1', name: 'scout' })
+  const second = agent({ id: 'a2', name: 'dep-scan' })
+  const ask = { id: 'call-1', what: 'wants to run git push', since: 100_000 }
+
+  test('an agent that finishes is news, for the first time and again after it was woken', () => {
+    const none = signature([first, second])
+    const once = signature([ended({ id: 'a1', endedAt: 5000 }), second])
+    const again = signature([ended({ id: 'a1', endedAt: 90_000 }), second])
+
+    expect(hasNews(once, none)).toBe(true)
+    expect(hasNews(once, once)).toBe(false)
+    expect(hasNews(again, once)).toBe(true)
+  })
+
+  test('an agent that is back at work, or forgotten, is no news', () => {
+    const both = signature([ended({ id: 'a1' }), ended({ id: 'a2' })])
+
+    expect(hasNews(signature([first, ended({ id: 'a2' })]), both)).toBe(false)
+    expect(hasNews(signature([ended({ id: 'a2' })]), both)).toBe(false)
+  })
+
+  test('an ask or a problem is news when it comes and when it goes', () => {
+    const calm = signature([first])
+    const asking = signature([agent({ id: 'a1', asks: [ask] })])
+    const stalled = signature([first], [STALLED])
+
+    expect(hasNews(asking, calm)).toBe(true)
+    expect(hasNews(calm, asking)).toBe(true)
+    expect(hasNews(stalled, calm)).toBe(true)
+    expect(hasNews(calm, stalled)).toBe(true)
+    expect(hasNews(signature([first], [CLASHING]), stalled)).toBe(true)
+  })
+
+  test('what an earlier version of the mod stored counts as another state', () => {
+    for (const old of ['', 'an older state', '[]', '{"ended":1}']) {
+      expect(hasNews(signature([first]), old)).toBe(true)
+    }
   })
 })
 

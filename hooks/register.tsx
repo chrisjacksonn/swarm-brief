@@ -39,6 +39,7 @@ import {
   buildRequest,
   decideWrite,
   fingerprint,
+  hasNews,
   owedCount,
   parseReply,
   pickChanges,
@@ -803,9 +804,9 @@ async function write(
     const decision = decideWrite({
       now,
       lastWriteAt,
-      // Something changed since the last brief, or a finished agent is still
+      // Something is new since the last brief, or a finished agent is still
       // to be told of. And not the very state a call just failed on.
-      isDirty: (signature !== writtenFor() || owedNow(agents) > 0) && signature !== failedFor,
+      isDirty: (hasNews(signature, writtenFor()) || owedNow(agents) > 0) && signature !== failedFor,
       activeCount: activeCount(tracker),
       isFinalOwed: isFinalOwed(),
       isPaneOpen,
@@ -859,8 +860,10 @@ async function write(
       findings
         .map(finding => ({ ...finding, agentIds: finding.agentIds.filter(keep) }))
         .filter(finding => finding.agentIds.length > 0)
-    // The findings that still stand, and the ones among them the model starts from.
-    const earlier = only(memo.written?.findings ?? [], id => newsIds.has(id))
+    // The findings that still stand. Not one about an agent that is told of
+    // anew: it was about an older answer, and given it the model repeats it.
+    const earlier = only(memo.written?.findings ?? [], id => newsIds.has(id) && picked.prints[id] === undefined)
+    // The ones among them the model starts from.
     const previous =
       memo.written === null ? null : { ...memo.written, findings: only(earlier, id => finishedIds.has(id)) }
     const request = buildRequest({
@@ -892,10 +895,9 @@ async function write(
     if (mine !== writeNumber) {
       // Given up on, and a newer call has been made since: this one is old news.
     } else if (parsed !== null) {
-      // A finding the model left out this time still stands, except for an
-      // agent it was just told of anew: that finding was about an older answer.
+      // An earlier finding the model left out this time still stands.
       const covered = new Set(parsed.findings.flatMap(finding => finding.agentIds))
-      const kept = only(earlier, id => !covered.has(id) && picked.prints[id] === undefined)
+      const kept = only(earlier, id => !covered.has(id))
 
       sent = { ...sent, ...picked.prints }
       memo = {

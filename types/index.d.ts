@@ -123,6 +123,10 @@ export type Agent = {
   endSeenAt?: number
   /** When its latest turn was heard to end. Gone once it is seen at work again. */
   turnEndedAt?: number
+  /** How the turn before this one ended, for a teammate that is only woken to be dismissed. */
+  lastTurn?: { endedAt: number; answer?: string; endReason?: Agent['endReason'] }
+  /** True once it has agreed to be shut down: its end is no "stopped early". */
+  isDismissed?: boolean
   /** The last time it did anything the mod can see. */
   lastActivityAt: number
   tokenCount: number
