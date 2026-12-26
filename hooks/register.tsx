@@ -106,6 +106,7 @@ const EMPTY_MEMO: Memo = {
   notified: [],
   tokens: { calls: 0, input: 0, output: 0 },
   written: null,
+  writtenFor: null,
   writeError: null,
 }
 
@@ -154,13 +155,18 @@ let stoppedAt = 0
 let isWriting = false
 let isFinalOwed = false
 let lastWriteAt = 0
-// What the swarm looked like when the model last wrote. It starts as a swarm
-// in which nothing has happened, so the first call waits for a real change.
+// A swarm in which nothing has happened yet. The written part starts out as
+// "made for" this, so the first call waits for a real change.
 const NOTHING_YET = swarmSignature({ agents: [], problems: [], limits: LIMITS, now: 0 })
-let writtenSignature = NOTHING_YET
 let sent: Record<string, string> = {}
 let tokensAtLastRead: Record<string, number> = {}
 let latestSeen: Record<string, string> = {}
+
+/** What the swarm looked like when the written part was made. */
+function writtenFor(): string {
+  // `?? ` also covers a memo stored before this field existed.
+  return memo.writtenFor ?? NOTHING_YET
+}
 
 function nowMs(): number {
   return clockAt + (performance.now() - perfAt)
@@ -288,7 +294,7 @@ async function publish($: EngineInterface, agents: Agent[], problems: Problem[],
           memo,
           limits: LIMITS,
           now,
-          isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenSignature,
+          isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenFor(),
         })
   const spelled = JSON.stringify(brief)
 
@@ -554,7 +560,7 @@ async function write(
     const decision = decideWrite({
       now,
       lastWriteAt,
-      isDirty: signature !== writtenSignature,
+      isDirty: signature !== writtenFor(),
       activeCount: active,
       isFinalOwed,
       isPaneOpen,
@@ -633,10 +639,10 @@ async function write(
       memo = {
         ...memo,
         written: { at, read: parsed.read, findings: [...parsed.findings, ...kept] },
+        // Agents the cap left out are told of in the next call, so this one is not the last word.
+        writtenFor: picked.skipped > 0 ? null : signature,
         writeError: null,
       }
-      // Agents the cap left out are told of in the next call, so this one is not the last word.
-      writtenSignature = picked.skipped > 0 ? '' : signature
       sent = { ...sent, ...picked.prints }
     } else {
       memo = { ...memo, writeError: { at, why: whyFailed(answer) } }

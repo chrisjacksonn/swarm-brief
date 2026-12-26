@@ -173,7 +173,8 @@ function problemLines(
   for (const problem of problems) {
     if (isShown(problem, byId, since)) {
       lines.push({
-        who: problem.agentIds.map(id => nameOf(names, id)).join(' + '),
+        // By name, so the same pair always reads the same way round.
+        who: problem.agentIds.map(id => nameOf(names, id)).sort().join(' + '),
         text: `${KIND_WORDS[problem.kind]}, ${clean(problem.evidence, MAX_DETAIL)}`,
       })
     }

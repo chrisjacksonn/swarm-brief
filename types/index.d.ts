@@ -249,6 +249,12 @@ export type Memo = {
   notified: string[]
   tokens: Tokens
   written: Written | null
+  /**
+   * What the swarm looked like when `written` was made, in the spelling of
+   * `swarmSignature`. Null before the first one, and when agents were left
+   * out of it, so that the next call is still owed.
+   */
+  writtenFor: string | null
   /** The last model call's failure, cleared by the next success. */
   writeError: { at: number; why: string } | null
 }

@@ -93,6 +93,7 @@ function memo(over: Partial<Memo> = {}): Memo {
     notified: [],
     tokens: { calls: 0, input: 0, output: 0 },
     written: null,
+    writtenFor: null,
     writeError: null,
     ...over,
   }
@@ -483,7 +484,7 @@ describe('names', () => {
     expect(brief.needs.map(line => line.who)).toEqual(['Scan the dependencies'])
     expect(brief.problems.map(line => line.who)).toEqual([
       'Fix the login test',
-      'Scan the dependencies + Port the parser',
+      'Port the parser + Scan the dependencies',
     ])
     expect(brief.since.map(line => line.who)).toEqual(['Scan the dependencies #2 + general-purpose agent'])
 
