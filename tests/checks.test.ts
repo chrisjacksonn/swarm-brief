@@ -37,7 +37,8 @@ function agent(over: Partial<Agent> = {}): Agent {
     isListed: true,
     isWorkflow: false,
     state: 'running',
-    startedAt: NOW - 30 * MINUTE,
+    // Long enough ago that every activity time below falls after it.
+    startedAt: NOW - 120 * MINUTE,
     lastActivityAt: NOW,
     tokenCount: 0,
     running: [],
@@ -429,7 +430,7 @@ describe('clashing', () => {
   test('two running agents that edited the same file give one problem naming both', () => {
     expect(clashing([authFix, apiDocs])).toEqual([
       {
-        key: `clashing:${hash(file)}:aaa111+bbb222`,
+        key: `clashing:${hash(file)}`,
         kind: 'clashing',
         agentIds: ['aaa111', 'bbb222'],
         evidence: 'both edited src/auth.ts',
@@ -493,7 +494,7 @@ describe('clashing', () => {
 
     expect(clashing([authFix, editing])).toEqual([
       {
-        key: `clashing:${hash(file)}:aaa111+bbb222`,
+        key: `clashing:${hash(file)}`,
         kind: 'clashing',
         agentIds: ['aaa111', 'bbb222'],
         evidence: 'both edited src/auth.ts',
@@ -511,7 +512,7 @@ describe('clashing', () => {
   test('three agents on one file give one problem with three sorted ids', () => {
     expect(clashing([cleanup, authFix, apiDocs])).toEqual([
       {
-        key: `clashing:${hash(file)}:aaa111+bbb222+ccc333`,
+        key: `clashing:${hash(file)}`,
         kind: 'clashing',
         agentIds: ['aaa111', 'bbb222', 'ccc333'],
         evidence: '3 agents edited src/auth.ts',
@@ -529,8 +530,8 @@ describe('clashing', () => {
       'both edited src/auth.ts',
     ])
     expect(clashing([first, second]).map(problem => problem.key)).toEqual([
-      `clashing:${hash(other)}:aaa111+bbb222`,
-      `clashing:${hash(file)}:aaa111+bbb222`,
+      `clashing:${hash(other)}`,
+      `clashing:${hash(file)}`,
     ])
   })
 
@@ -544,7 +545,7 @@ describe('clashing', () => {
 
   test('the problem is the same whatever order the agents come in', () => {
     expect(clashing([apiDocs, authFix])).toEqual(clashing([authFix, apiDocs]))
-    expect(clashing([apiDocs, authFix])[0]?.key).toBe(`clashing:${hash(file)}:aaa111+bbb222`)
+    expect(clashing([apiDocs, authFix])[0]?.key).toBe(`clashing:${hash(file)}`)
   })
 
   test('the file is shown from the folder of the first agent by id, else by its last parts', () => {
@@ -655,7 +656,7 @@ describe('findProblems', () => {
         evidence: '`npm test auth.spec` failed 3 times in a row',
       },
       {
-        key: `clashing:${hash(file)}:id-edit-1+id-edit-2`,
+        key: `clashing:${hash(file)}`,
         kind: 'clashing',
         agentIds: ['id-edit-1', 'id-edit-2'],
         evidence: 'both edited src/auth.ts',
@@ -762,6 +763,41 @@ describe('findProblems', () => {
 
     expect(findProblems(agents, LIMITS, NOW)).toHaveLength(1)
     expect(JSON.stringify(agents)).toBe(before)
+  })
+})
+
+describe('no verdict without something seen', () => {
+  test('an agent the mod met mid-run is not stalled until it is seen doing something', () => {
+    // Met ten minutes ago (a reload, say); the last thing known of it is older than that.
+    // It may be deep in a test run that started before the mod was looking.
+    const unseen = agent({ metAt: NOW - 10 * MINUTE, lastActivityAt: NOW - 25 * MINUTE })
+
+    expect(stalled(unseen, LIMITS, NOW)).toBeNull()
+
+    // Seen at work after it was met, and quiet since: now there is ground for a verdict.
+    const seen = agent({ metAt: NOW - 10 * MINUTE, lastActivityAt: NOW - 6 * MINUTE })
+
+    expect(stalled(seen, LIMITS, NOW)?.kind).toBe('stalled')
+  })
+
+  test('an agent that has shown nothing at all since it started is not judged either', () => {
+    const fresh = agent({ startedAt: NOW - 20 * MINUTE, metAt: NOW - 20 * MINUTE, lastActivityAt: NOW - 20 * MINUTE })
+
+    expect(stalled(fresh, LIMITS, NOW)).toBeNull()
+  })
+})
+
+describe('one clash, one problem', () => {
+  test('the key of a clash stays the same as agents join and leave it', () => {
+    const file = '/repo/CHANGELOG.md'
+    const editor = (id: string) => agent({ id, edited: { [file]: NOW - MINUTE } })
+    const two = clashing([editor('aaa111'), editor('bbb222')])
+    const three = clashing([editor('aaa111'), editor('bbb222'), editor('ccc333')])
+
+    expect(two).toHaveLength(1)
+    expect(three).toHaveLength(1)
+    expect(three[0]?.key).toBe(two[0]?.key)
+    expect(three[0]?.agentIds).toEqual(['aaa111', 'bbb222', 'ccc333'])
   })
 })
 

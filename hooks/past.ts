@@ -75,4 +75,11 @@ export function restorePast(t: Tracker, past: Past): void {
     t.swarm = past.swarm
     t.swarmEndedAt = past.swarmEndedAt
   }
+
+  // An agent that arrived while this was being read belongs to the swarm that is now current.
+  for (const agent of t.agents.values()) {
+    if (!isEnded(agent) && agent.swarm < t.swarm) {
+      agent.swarm = t.swarm
+    }
+  }
 }

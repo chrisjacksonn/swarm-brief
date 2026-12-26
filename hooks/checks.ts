@@ -32,11 +32,18 @@ export function stalled(agent: Agent, limits: Limits, now: number): Problem | nu
     return null
   }
 
+  // Nothing has been seen of it since the mod met it: it may be busy where the
+  // mod cannot see (a call that started before a reload, a pane of its own),
+  // so there is no ground for calling it stalled.
+  if (agent.lastActivityAt <= (agent.metAt ?? agent.startedAt)) {
+    return null
+  }
+
   const quiet = now - agent.lastActivityAt
 
   if (quiet >= limits.stallMinutes * 60_000) {
     // An unlisted agent is known from its events alone, so it may have ended unseen.
-    const note = agent.isListed === false ? ' (a workflow agent: its end may go unreported)' : ''
+    const note = agent.isWorkflow ? ' (a workflow agent: its end may go unreported)' : ''
 
     return {
       key: `stalled:${agent.id}`,
@@ -224,7 +231,8 @@ function clash(path: string, holders: readonly Agent[]): Problem {
   const shown = shortPath(path, first?.cwd)
 
   return {
-    key: `clashing:${hash(path)}:${ids.join('+')}`,
+    // The file alone: agents joining or leaving the same clash do not make it a new problem.
+    key: `clashing:${hash(path)}`,
     kind: 'clashing',
     agentIds: ids,
     evidence: ids.length === 2 ? `both edited ${shown}` : `${ids.length} agents edited ${shown}`,

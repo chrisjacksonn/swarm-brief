@@ -7,6 +7,7 @@ import {
   createTracker,
   describeAsk,
   describeCall,
+  noteAlive,
   noteAsk,
   noteCallAllowed,
   noteCallEnd,
@@ -146,6 +147,7 @@ describe('noteSpawn', () => {
       isWorkflow: false,
       state: 'running',
       startedAt: T0,
+      metAt: T0,
       lastActivityAt: T0,
       tokenCount: 0,
       running: [],
@@ -546,6 +548,36 @@ describe('asks', () => {
   })
 })
 
+describe('what is kept of an ended agent', () => {
+  test('its call history is no longer judged, so only its last call stays', () => {
+    const t = synced(listed({ cwd: '/repo' }))
+
+    noteCallStart(t, 'a1', bash('npm test', 'c1'), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'c1', true, T0 + 2 * SECOND)
+    noteCallStart(t, 'a1', edit('/repo/src/a.ts', 'c2'), T0 + 3 * SECOND)
+    noteCallEnd(t, 'a1', 'c2', false, T0 + 4 * SECOND)
+
+    expect(agentOf(t).recent).toHaveLength(2)
+    expect(Object.keys(agentOf(t).edited)).toEqual(['/repo/src/a.ts'])
+
+    syncList(t, [listed({ status: 'completed', cwd: '/repo' })], LIMITS, T0 + MINUTE)
+
+    expect(ids(agentOf(t).recent)).toEqual(['c2'])
+    expect(agentOf(t).edited).toEqual({})
+  })
+
+  test('noteAlive counts as activity and nothing else', () => {
+    const t = spawned()
+
+    noteAlive(t, 'a1', T0 + MINUTE)
+    noteAlive(t, 'nobody', T0 + MINUTE)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + MINUTE)
+    expect(agentOf(t).running).toEqual([])
+    expect(t.agents.size).toBe(1)
+  })
+})
+
 describe('syncList', () => {
   test('creates an agent from a list entry', () => {
     const t = createTracker()
@@ -570,6 +602,8 @@ describe('syncList', () => {
       isWorkflow: false,
       state: 'running',
       startedAt: T0 - MINUTE,
+      // Met now, long after it started: what it did before is no ground for a verdict.
+      metAt: T0,
       lastActivityAt: T0 - 5 * SECOND,
       tokenCount: 4100,
       running: [],
@@ -730,15 +764,15 @@ describe('syncList', () => {
     expect(agentOf(t, 'errored').state).toBe('failed')
     expect(agentOf(t, 'refused').state).toBe('failed')
     expect(agentOf(t, 'aborted').state).toBe('killed')
-    expect(agentOf(t, 'silent').state).toBe('completed')
-    expect(agentOf(t, 'silent').running).toEqual([])
-    expect(agentOf(t, 'silent').asks).toEqual([])
+    // No word of how it ended: nothing true can be said of it, so it is forgotten, not counted as done.
+    expect(t.agents.has('silent')).toBe(false)
 
     for (const agent of t.agents.values()) {
       expect(agent.endedAt).toBe(T0 + 2 * MINUTE)
     }
 
-    expect(t.agents.size).toBe(5)
+    // Four are kept. The one that left with no word of its end is not.
+    expect(t.agents.size).toBe(4)
     expect(t.swarmEndedAt).toBe(T0 + 2 * MINUTE)
   })
 
@@ -764,7 +798,34 @@ describe('syncList', () => {
 
     expect(JSON.stringify(agentOf(t, 'wf-1'))).toBe(before)
     expect(agentOf(t, 'wf-1').state).toBe('running')
-    expect(agentOf(t, 'other').state).toBe('completed')
+    // The listed one left with no word of its end, and is forgotten.
+    expect(t.agents.has('other')).toBe(false)
+  })
+
+  test('an agent the list never shows is taken as stopped once it has been silent long enough', () => {
+    const t = spawned({ agentId: 'wf-1', isWorkflow: true })
+
+    noteCallStart(t, 'wf-1', bash('npm test', 'c1'), T0 + SECOND)
+    noteCallEnd(t, 'wf-1', 'c1', false, T0 + 2 * SECOND)
+    syncList(t, [], LIMITS, T0 + 14 * MINUTE)
+
+    expect(agentOf(t, 'wf-1').state).toBe('running')
+
+    syncList(t, [], LIMITS, T0 + 16 * MINUTE)
+
+    // Stopped when it was last heard, not when the mod gave up on it.
+    expect(agentOf(t, 'wf-1').state).toBe('killed')
+    expect(agentOf(t, 'wf-1').endedAt).toBe(T0 + 2 * SECOND)
+    expect(activeCount(t)).toBe(0)
+  })
+
+  test('a silent agent with a call still in flight is not given up on', () => {
+    const t = spawned({ agentId: 'wf-1', isWorkflow: true })
+
+    noteCallStart(t, 'wf-1', bash('npm test', 'c1'), T0 + SECOND)
+    syncList(t, [], LIMITS, T0 + 60 * MINUTE)
+
+    expect(agentOf(t, 'wf-1').state).toBe('running')
   })
 
   test('a woken agent loses its ending', () => {
@@ -1381,6 +1442,7 @@ describe('odd input', () => {
       isWorkflow: false,
       state: 'running',
       startedAt: T0,
+      metAt: T0,
       lastActivityAt: T0,
       tokenCount: 0,
       running: [],
@@ -1439,8 +1501,9 @@ describe('odd input', () => {
       }
     }
 
-    // The only agents are the ones something named, and each record is still sound.
-    expect(ids([...t.agents.values()]).sort()).toEqual(['a1', 'junk', 'l1'])
+    // The only agents are the ones something named and still accounts for: 'junk' was
+    // listed once and then left the list with no word of its end, so it is forgotten.
+    expect(ids([...t.agents.values()]).sort()).toEqual(['a1', 'l1'])
 
     for (const agent of t.agents.values()) {
       expect(['running', 'completed']).toContain(agent.state)

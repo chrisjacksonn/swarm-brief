@@ -355,7 +355,7 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
 
     if (quietLooks % QUIET_LIST_EVERY === 0) {
       isListDue = false
-      syncList(tracker, (await $.agent.list()).map(toListed), LIMITS, now)
+      syncList(tracker, (await $.agent.list()).filter(info => info != null).map(toListed), LIMITS, now)
     }
 
     const agents = allAgents()
@@ -431,7 +431,8 @@ async function tendPane($: EngineInterface): Promise<boolean> {
 
   const mine = (await $.ui.panes()).find(pane => pane.id === PANE)
 
-  isPaneDrawn = mine?.isPlaced === true
+  // Drawn, and not a tab behind another pane: only then can anybody read it.
+  isPaneDrawn = mine?.isPlaced === true && mine.isShown
 
   if (mayBeUndrawn && active === 0) {
     mayBeUndrawn = false
@@ -913,10 +914,11 @@ export const register: Register = on => {
           tracker,
           {
             agentId,
-            description: e.description,
+            // Waking an agent sends it a message, which is not its task: the task it has stays.
+            description: e.resume === undefined ? e.description : '',
             type: e.subagentType,
             // The start of the task is all that is ever shown or sent.
-            prompt: e.prompt.slice(0, 2000),
+            prompt: e.resume === undefined ? e.prompt.slice(0, 2000) : '',
             name: e.name,
             parentId: e.parentAgentId,
             cwd: e.cwd,
@@ -968,7 +970,9 @@ export const register: Register = on => {
     }
   })
 
-  on('tool.check', { agentId: IN_AN_AGENT }, ($, e, next) => {
+  // Only for the tools whose run and end are heard too: an ask nothing would
+  // ever close is worse than one that is not listed.
+  on('tool.check', { tool: WATCHED, agentId: IN_AN_AGENT }, ($, e, next) => {
     // The verdict goes up exactly as it came: this only reads it on the way.
     const verdict = next(e)
     const agentId = e.agentId
@@ -1024,7 +1028,10 @@ export const register: Register = on => {
   })
 
   on('session.stop', ($, e, next) => {
-    stoppedAt = nowMs()
+    // Another session or an app can send a Stop too: that one is news to the person.
+    if (e.source === undefined || e.source === 'user') {
+      stoppedAt = nowMs()
+    }
 
     return next(e)
   })

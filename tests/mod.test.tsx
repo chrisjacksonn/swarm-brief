@@ -386,6 +386,9 @@ describe('problem checks, live', () => {
     await start($)
     await spawn($, w, 'test-runner', 'api-docs')
 
+    // Both are seen at work once. Then one starts a long test run and the other goes silent.
+    await bash($, 'api-docs', 'ls docs')
+
     // Never awaited: the call stays in flight for half an hour of the test's clock.
     const running = bash($, 'test-runner', 'npm test')
 

@@ -346,6 +346,15 @@ export function noteAsk(t: Tracker, agentId: string, note: CallNote, now: number
   }
 }
 
+/** A known agent was heard doing something that is tracked no further. */
+export function noteAlive(t: Tracker, agentId: string, now: number): void {
+  const agent = t.agents.get(agentId)
+
+  if (agent !== undefined) {
+    agent.lastActivityAt = now
+  }
+}
+
 /** A call was allowed and is about to run, so nobody is asked about it any more. */
 export function noteCallAllowed(t: Tracker, agentId: string, callId: string, now: number): void {
   const agent = t.agents.get(agentId)
@@ -460,16 +469,40 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
     seen.add(id)
   }
 
-  for (const agent of t.agents.values()) {
-    // The engine only drops an agent from its list once that agent is over.
+  for (const agent of [...t.agents.values()]) {
     if (agent.isListed && !seen.has(agent.id) && !isEnded(agent)) {
-      agent.state = endState(agent.endReason)
-      closeRun(agent, now)
+      if (agent.endReason === undefined) {
+        // Gone from the list with no word of how it ended (a cleared
+        // conversation, say). Nothing true can be said of it, so it is
+        // forgotten and not counted as done.
+        t.agents.delete(agent.id)
+      } else {
+        // Its last turn was heard to end: the engine has only dropped it since.
+        agent.state = endState(agent.endReason)
+        closeRun(agent, now)
+      }
+    } else if (!agent.isListed && !isEnded(agent)) {
+      giveUpOnSilent(agent, limits, now)
     }
   }
 
   prune(t, seen)
   settleSwarm(t, now)
+}
+
+/**
+ * An agent the list never shows (a workflow's) is only known to have ended if
+ * its last turn is heard to end. One that has been silent for three times the
+ * stall limit, a quarter of an hour at least, is taken as stopped when it was
+ * last heard, so it does not count as working for ever.
+ */
+function giveUpOnSilent(agent: Agent, limits: Limits, now: number): void {
+  const patience = Math.max(15, 3 * limits.stallMinutes) * 60_000
+
+  if (agent.running.length === 0 && now - agent.lastActivityAt >= patience) {
+    agent.state = 'killed'
+    closeRun(agent, agent.lastActivityAt)
+  }
 }
 
 /** The record of an agent the list shows before any event of it was heard. */
@@ -577,6 +610,7 @@ function addAgent(
     type: '',
     isListed: false,
     isWorkflow: false,
+    metAt: now,
     lastActivityAt: known.startedAt,
     tokenCount: 0,
     running: [],
@@ -619,11 +653,16 @@ function endState(reason: Agent['endReason']): AgentState {
   return reason === 'error' || reason === 'refusal' ? 'failed' : 'completed'
 }
 
-/** An ended agent has nothing in flight and waits on nobody. */
+/**
+ * An ended agent has nothing in flight and waits on nobody. Its call history
+ * is no longer judged, so only its last call is kept, for its summary.
+ */
 function closeRun(agent: Agent, now: number): void {
   agent.endedAt = now
   agent.running = []
   agent.asks = []
+  agent.recent = agent.recent.slice(-1)
+  agent.edited = {}
 }
 
 /** An agent that is running again has no ending. */

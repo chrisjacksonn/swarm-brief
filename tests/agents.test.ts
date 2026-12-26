@@ -99,6 +99,29 @@ describe('nameAgents', () => {
     expect(names.get('late')).toBe('scout #3')
   })
 
+  test('a made-up number never lands on a name an agent really has', () => {
+    const names = nameAgents([
+      agent({ id: 'real', name: 'scout #2', startedAt: 100 }),
+      agent({ id: 'first', name: 'scout', startedAt: 200 }),
+      agent({ id: 'second', name: 'scout', startedAt: 300 }),
+    ])
+
+    expect(names.get('real')).toBe('scout #2')
+    expect(names.get('first')).toBe('scout')
+    expect(names.get('second')).toBe('scout #3')
+    expect(new Set(names.values()).size).toBe(3)
+  })
+
+  test('an agent named like the brief\'s own verdict is shown as an agent', () => {
+    const names = nameAgents([
+      agent({ id: 'x', name: 'On track' }),
+      agent({ id: 'y', name: 'off track', startedAt: 2000 }),
+    ])
+
+    expect(names.get('x')).toBe('On track (agent)')
+    expect(names.get('y')).toBe('off track (agent)')
+  })
+
   test('cuts a long name and strips control characters', () => {
     const names = nameAgents([agent({ name: 'x'.repeat(60) }), agent({ id: 'b', name: 'red\u001b[31m team' })])
 

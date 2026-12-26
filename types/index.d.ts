@@ -98,6 +98,12 @@ export type Agent = {
   isWorkflow: boolean
   state: AgentState
   startedAt: number
+  /**
+   * When the mod first learned of it. An agent is only called stalled once it
+   * has been seen doing something after this: what it did before the mod met
+   * it, or does where the mod cannot see, is no ground for a verdict.
+   */
+  metAt?: number
   /** Set once it has ended (completed, failed or killed). */
   endedAt?: number
   /** The last time it did anything the mod can see. */
@@ -284,6 +290,8 @@ export type Past = {
   swarm: number
   swarmEndedAt: number | null
   agents: PastAgent[]
+  /** The swarm the pane was last opened for, so one the person closed stays closed. */
+  paneOpenedFor?: number
 }
 
 declare module 'claude-code' {
