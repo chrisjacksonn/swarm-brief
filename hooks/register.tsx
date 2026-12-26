@@ -3,10 +3,20 @@ import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
 import type { Agent, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
 
-import { finishedAt, isEnded, nameAgents, openAsks } from './agents'
+import { agentNames, finishedAt, isEnded, nameAgents, openAsks } from './agents'
 import { KIND_WORDS, briefText, buildBrief, findingFor } from './brief'
 import { findProblems } from './checks'
-import { agentCard, askText, findAgent, listNames, parseCommand, splitAsk } from './commands'
+import {
+  MESSAGE_MAX,
+  agentCard,
+  askText,
+  findAgent,
+  listNames,
+  messageLength,
+  parseCommand,
+  splitAsk,
+} from './commands'
+import type { Named } from './commands'
 import { drawPane } from './pane'
 import { pastKey, pastOf, rejoin, restorePast } from './past'
 import { clean, hash } from './text'
@@ -952,34 +962,32 @@ function whyFailed(answer: { isAnswered: boolean; reason?: string; error?: strin
 // (Claude Code ships a /brief of its own and refuses that name to a mod.)
 // ---------------------------------------------------------------------------
 
-// A command's answer is drawn as Markdown, and names, tasks and results are
-// words an agent chose. None of them may turn into a link.
+// What a command answers is plain text, drawn as such by the `CommandOutput`
+// hook below: names, paths and results are an agent's own words.
 
-/** Several lines as they are: each on a row of its own, with any Markdown link taken apart. */
-function block(text: string): string {
-  return text.replace(/\]\(/g, '] (').split('\n').join('  \n')
-}
-
-/** A name, or what the person typed, as plain text inside a sentence. */
+/** A name, or what the person typed, inside a sentence. */
 function quote(text: string): string {
-  return `\`${clean(text, 200).replace(/`/g, "'")}\``
+  return `"${clean(text, 200)}"`
 }
 
-function named(agents: Agent[]): { id: string; name: string }[] {
-  const names = nameAgents(agents)
+function named(agents: Agent[]): Named[] {
+  const names = agentNames(agents)
 
-  // The current swarm first, so that a short name finds a live agent before an old one.
+  // The current swarm first, so that the names listed back are the ones at hand.
   return [...agents]
     .sort((a, b) => b.swarm - a.swarm || a.startedAt - b.startedAt)
-    .map(agent => ({ id: agent.id, name: names.get(agent.id) ?? '' }))
-    .filter(entry => entry.name !== '')
+    .flatMap(agent => {
+      const known = names.get(agent.id)
+
+      return known === undefined ? [] : [{ id: agent.id, ...known }]
+    })
 }
 
 /** The agents by name, for an answer that could not settle on one. */
 function namesOf(agents: Agent[]): string {
   const all = named(agents)
 
-  return all.length === 0 ? 'none yet' : quote(listNames(all, 8))
+  return all.length === 0 ? 'none yet' : listNames(all, 8)
 }
 
 async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<string> {
@@ -1028,8 +1036,8 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
   }
 
   // No pane, or more than it had room for: the whole brief, in the answer.
-  return block(
-    briefText(buildBrief({ agents, swarm: tracker.swarm, problems, memo, limits: LIMITS, now, maxLines: FULL_LINES })),
+  return briefText(
+    buildBrief({ agents, swarm: tracker.swarm, problems, memo, limits: LIMITS, now, maxLines: FULL_LINES }),
   )
 }
 
@@ -1045,7 +1053,7 @@ async function showAgent($: EngineInterface, query: string): Promise<string> {
   }
 
   if (found.kind === 'many') {
-    return `Several agents match ${quote(query)}: ${quote(found.names.slice(0, 8).join(', '))}. Type more of the name.`
+    return `Several agents match ${quote(query)}: ${found.names.slice(0, 8).join(', ')}. Type more of the name.`
   }
 
   const agent = tracker.agents.get(found.id)
@@ -1054,17 +1062,15 @@ async function showAgent($: EngineInterface, query: string): Promise<string> {
     return `No agent matches ${quote(query)}.`
   }
 
-  return block(
-    agentCard({
-      agent,
-      name: found.name,
-      problems: findProblems(agents, LIMITS, now),
-      finding: findingFor(agent, memo),
-      latest: (await readLatest($, [agent]))[agent.id] ?? null,
-      limits: LIMITS,
-      now,
-    }),
-  )
+  return agentCard({
+    agent,
+    name: found.name,
+    problems: findProblems(agents, LIMITS, now),
+    finding: findingFor(agent, memo),
+    latest: (await readLatest($, [agent]))[agent.id] ?? null,
+    limits: LIMITS,
+    now,
+  })
 }
 
 async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean): Promise<string> {
@@ -1084,11 +1090,17 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
   }
 
   if (found.kind === 'many') {
-    return `Several agents match: ${quote(found.names.slice(0, 8).join(', '))}. Type the one you mean. Nothing was sent.`
+    return `Several agents match: ${found.names.slice(0, 8).join(', ')}. Type the one you mean, in quotes. Nothing was sent.`
   }
 
   if (found.rest.trim() === '') {
     return `Add a message: /swarm ask ${quote(found.name)} <message>. Nothing was sent.`
+  }
+
+  const length = messageLength(found.rest)
+
+  if (length > MESSAGE_MAX) {
+    return `That message is ${length} characters long and the most is ${MESSAGE_MAX}. Nothing was sent.`
   }
 
   const agent = tracker.agents.get(found.id)
@@ -1096,7 +1108,7 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
   const result = await $.session.send({ to: { agentId: found.id }, text: askText(found.rest) })
 
   if (!result.isDelivered) {
-    return `Could not send to ${quote(found.name)}: ${quote(result.reason)}.`
+    return `Could not send to ${quote(found.name)}: ${clean(result.reason, 100)}.`
   }
 
   isListDue = true
@@ -1321,6 +1333,20 @@ export const register: Register = on => {
     }
 
     return next(e)
+  })
+
+  on('ui.render', { component: 'CommandOutput', props: { command: 'swarm' } }, ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+
+    // The engine's own row reads the text as Markdown, which takes the
+    // underscores out of `__init__.py` and the stars out of `src/*.ts`.
+    return (
+      <Box flexDirection="column" paddingLeft={2}>
+        {e.props.text.split('\n').map(line => (
+          <Text>{line}</Text>
+        ))}
+      </Box>
+    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) =>

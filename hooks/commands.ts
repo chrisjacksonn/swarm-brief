@@ -34,8 +34,11 @@ export function parseCommand(args: string): BriefCommand {
 // Which agent a typed name means
 // ---------------------------------------------------------------------------
 
-/** An agent as it is named on screen. */
-export type Named = { id: string; name: string }
+/**
+ * An agent as it is named on screen. `full` holds its name written out in
+ * full, when the screen cuts it short: a typed name may be either.
+ */
+export type Named = { id: string; name: string; full?: readonly string[] }
 
 export type Found =
   // rest: what follows the name (the message), '' when nothing does
@@ -56,10 +59,18 @@ const contains: Fit = (name, typed) => name.includes(typed)
  * name, else by a part of it. The first of the three that fits anyone decides.
  */
 export function findAgent(query: string, agents: readonly Named[]): Found {
-  const typed = normalize(unquote(query.trim()))
+  const name = unquote(query.trim())
+  const typed = normalize(name)
 
   if (typed === '') {
     return { kind: 'none' }
+  }
+
+  // `Scout` and `scout` may both be agents: the one typed letter for letter is meant.
+  const sameCase = agentsFitting(spaced(name), agents, isSame, spaced)
+
+  if (sameCase.length === 1) {
+    return pick(sameCase, '')
   }
 
   for (const fit of [isSame, startsWith, contains]) {
@@ -90,43 +101,50 @@ export function splitAsk(rest: string, agents: readonly Named[]): Found {
     return { kind: 'none' }
   }
 
-  const quoted = quotedName(text)
+  const quoted = quotedName(text, agents)
 
   if (quoted !== null) {
     // In quotes: that full name and no other.
-    return choose(namedExactly(normalize(quoted.name), agents), quoted.rest)
+    return choose(quotedAgents(quoted.name, agents), quoted.rest)
   }
 
   const words = text.split(/\s+/)
+  // The first typed words, as names are compared.
+  const start = (count: number): string => normalize(words.slice(0, count).join(' '))
   // A name of three words cannot fit more than three typed ones, so a long
   // message is never read through word by word.
   const most = Math.min(words.length, mostWords(agents) + 1)
-  const full: { agents: Named[]; rest: string }[] = []
+  const full: { agents: Named[]; count: number }[] = []
 
   for (let count = most; count >= 1; count -= 1) {
-    const fitting = namedExactly(normalize(words.slice(0, count).join(' ')), agents)
+    const fitting = namedExactly(start(count), agents)
 
     if (fitting.length > 0) {
-      full.push({ agents: fitting, rest: dropWords(text, count) })
+      full.push({ agents: fitting, count })
     }
   }
 
-  const [longest] = full
+  const longest = full[0]
+  const shortest = full[full.length - 1]
 
-  if (longest !== undefined) {
+  if (longest !== undefined && shortest !== undefined) {
     const fitting = [...new Set(full.flatMap(one => one.agents))]
-    const families = new Set(fitting.map(agent => family(normalize(agent.name))))
-
     // Full names of different agents that fit at different lengths ("api" and
-    // "api docs") are two readings of one line: name both and send nothing.
-    // "scout #2" and the "scout" it is a copy of are one family, and there the
-    // longer reading is what was typed.
-    return families.size === 1 ? choose(longest.agents, longest.rest) : choose(fitting, '')
+    // "api docs") are two readings of one line. "scout #2" is one of the
+    // agents that "scout" means, and there the longer reading is what was typed.
+    const meant = fitting.every(agent => shortest.agents.includes(agent)) ? longest.agents : fitting
+    // One word more may be the start of another agent's name ("api docs" for
+    // "api docs writer", beside an agent called "api"): a second reading too.
+    const next = longest.count < words.length ? agentsFitting(start(longest.count + 1), agents, startsWith) : []
+    const others = next.filter(agent => !fitting.includes(agent))
+
+    // Two readings name every agent they could mean, and nothing is sent.
+    return choose([...others, ...meant], dropWords(text, longest.count))
   }
 
   // The start of a name, most words first, always leaving a word for the message.
   for (let count = Math.min(words.length - 1, most); count >= 1; count -= 1) {
-    const typed = normalize(words.slice(0, count).join(' '))
+    const typed = start(count)
     const starting = typed.length >= MIN_START ? agentsFitting(typed, agents, startsWith) : []
 
     if (starting.length > 0) {
@@ -141,26 +159,29 @@ export function splitAsk(rest: string, agents: readonly Named[]): Found {
   return typed.length >= MIN_START ? choose(agentsFitting(typed, agents, startsWith), '') : { kind: 'none' }
 }
 
+/** How a name is spelled for comparing: `normalize`, or `spaced` to keep its letter case. */
+type Key = (text: string) => string
+
 /**
  * The agents a typed full name means. Agents that share a name are shown as
  * `scout`, `scout #2`, ...: there the bare name means all of them, so that an
  * old finished `scout` is never picked over the live `scout #2` by accident,
  * and `scout #1` means the first.
  */
-function namedExactly(typed: string, agents: readonly Named[]): Named[] {
-  const same = agents.filter(agent => normalize(agent.name) === typed)
-  const numbered = agents.filter(agent => isNumberedCopy(normalize(agent.name), typed))
+function namedExactly(typed: string, agents: readonly Named[], key: Key = normalize): Named[] {
+  const same = agentsFitting(typed, agents, isSame, key)
+  const numbered = agentsFitting(typed, agents, isNumberedCopy, key)
 
   if (same.length > 0) {
-    return [...same, ...numbered]
+    return [...new Set([...same, ...numbered])]
   }
 
   // `scout #1`: the one shown without a number, when numbered copies of it exist.
   const first = /^(.*) #1$/.exec(typed)?.[1]
 
   if (first !== undefined) {
-    const original = agents.filter(agent => normalize(agent.name) === first)
-    const hasCopies = agents.some(agent => isNumberedCopy(normalize(agent.name), first))
+    const original = agentsFitting(first, agents, isSame, key)
+    const hasCopies = agentsFitting(first, agents, isNumberedCopy, key).length > 0
 
     return hasCopies ? original : []
   }
@@ -168,9 +189,15 @@ function namedExactly(typed: string, agents: readonly Named[]): Named[] {
   return []
 }
 
-/** A shown name without the number that tells copies apart: `scout` for `scout #2`. */
-function family(name: string): string {
-  return name.replace(/ #\d+$/, '')
+/**
+ * The agents a name in quotes means. `Scout` and `scout` may both be agents:
+ * in quotes, the one typed letter for letter is meant. Typed in another
+ * letter case, the name means whoever has it in any.
+ */
+function quotedAgents(name: string, agents: readonly Named[]): Named[] {
+  const sameCase = namedExactly(spaced(name), agents, spaced)
+
+  return sameCase.length > 0 ? sameCase : namedExactly(normalize(name), agents)
 }
 
 /** True for `scout #2` given `scout`. */
@@ -201,9 +228,19 @@ function normalize(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim()
 }
 
-/** The agents whose name fits the typed words, which arrive normalized. */
-function agentsFitting(typed: string, agents: readonly Named[], fit: Fit): Named[] {
-  return agents.filter(agent => fit(normalize(agent.name), typed))
+/** A name with its letter case kept, for telling `Scout` from `scout`. Extra spaces still do not count. */
+function spaced(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** Every way an agent's name is spelled: as shown on screen, and in full. */
+function spellings(agent: Named): readonly string[] {
+  return agent.full === undefined ? [agent.name] : [agent.name, ...agent.full]
+}
+
+/** The agents with a spelling of their name that fits the typed words, which arrive as `key` leaves them. */
+function agentsFitting(typed: string, agents: readonly Named[], fit: Fit, key: Key = normalize): Named[] {
+  return agents.filter(agent => spellings(agent).some(name => fit(key(name), typed)))
 }
 
 /** One fitting agent is the answer. Several are named back, for the person to choose. */
@@ -225,29 +262,48 @@ function unquote(text: string): string {
   return isQuoted ? text.slice(1, -1) : text
 }
 
-/** A name written in quotes at the start of the text, and what follows it. Null when there is none. */
-function quotedName(text: string): { name: string; rest: string } | null {
+/**
+ * A name written in quotes at the start of the text, and what follows it. A
+ * name may hold a quote of its own, so the closing quote is the last one that
+ * leaves exactly an agent's name inside, else the first one. Null when there
+ * is no name in quotes.
+ */
+function quotedName(text: string, agents: readonly Named[]): { name: string; rest: string } | null {
   const quote = text[0]
 
   if (quote !== '"' && quote !== "'") {
     return null
   }
 
-  const end = text.indexOf(quote, 1)
+  const first = text.indexOf(quote, 1)
 
-  if (end === -1) {
+  if (first === -1) {
     return null
+  }
+
+  // A name of three words is closed within the first three typed ones (and a
+  // `#1`), so a long message is never searched for quotes.
+  const room = text.length - dropWords(text, mostWords(agents) + 1).length
+  let end = first
+
+  for (let at = text.lastIndexOf(quote, room); at > first; at = text.lastIndexOf(quote, at - 1)) {
+    if (namedExactly(normalize(text.slice(1, at)), agents).length > 0) {
+      end = at
+      break
+    }
   }
 
   return { name: text.slice(1, end), rest: text.slice(end + 1).trim() }
 }
 
-/** The most words any agent's name has. */
+/** The most words any agent's name has, in any of its spellings. */
 function mostWords(agents: readonly Named[]): number {
   let most = 0
 
   for (const agent of agents) {
-    most = Math.max(most, normalize(agent.name).split(' ').length)
+    for (const name of spellings(agent)) {
+      most = Math.max(most, normalize(name).split(' ').length)
+    }
   }
 
   return most
@@ -422,13 +478,28 @@ function checksLine(agent: Agent, problems: readonly Problem[]): string {
 // ---------------------------------------------------------------------------
 
 const SENT_AS = 'Message from the user (sent with /swarm ask): '
-const MESSAGE_MAX = 2000
+/** The longest message `/swarm ask` should send, in characters as `messageLength` counts them. */
+export const MESSAGE_MAX = 2000
 // Control characters, which a message has no use for. Tab and newline stay.
 const UNPRINTABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
 
-/** What the agent is sent: the person's words as typed, marked as theirs. */
+/** The person's words as they are sent: as typed, without unprintable characters. */
+function sendable(message: string): string {
+  return message.replace(UNPRINTABLE, '').trim()
+}
+
+/** How long a message is when sent, in characters (code points, as `clip` counts them). */
+export function messageLength(message: string): number {
+  return Array.from(sendable(message)).length
+}
+
+/**
+ * What the agent is sent: the person's words as typed, marked as theirs. It
+ * is never cut short here: half a message can say the opposite of a whole
+ * one, so one longer than MESSAGE_MAX is for the caller to refuse.
+ */
 export function askText(message: string): string {
-  return `${SENT_AS}${clip(message.replace(UNPRINTABLE, '').trim(), MESSAGE_MAX)}`
+  return `${SENT_AS}${sendable(message)}`
 }
 
 /** The agents by name, for a reply: `api-docs, api-tests and 3 more`. */

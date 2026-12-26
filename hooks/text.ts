@@ -41,14 +41,36 @@ export function clip(text: string, max: number): string {
   return `${points.slice(0, max - 1).join('').trimEnd()}\u2026`
 }
 
-/** The first line of a text that says something, without Markdown markers. */
+// A line that says nothing: Markdown marker characters alone, or a code fence
+// with its language.
+const BARE = /^(?:[\s#>*+\-_`]*|\s*`{3,}[^\s`]*\s*)$/
+// A heading, list or quote marker at the start of a line. Each has a space
+// after it, so `-flag`, `#123`, `*.ts` and `--help` keep their first character.
+const LEAD = /^\s*(?:(?:#{1,6}|[-+*>])\s+)+/
+// Bold or italic: one to three asterisks on each side of a text, standing
+// where a word could (after a space or an opening bracket, before a space or
+// closing punctuation). The text holds no asterisk of its own, and neither
+// starts nor ends like a path or a pattern, so the lone asterisks in
+// `src/*.ts and docs/*.md`, `2 * 3` and `*args` stay. A span in backticks is
+// matched first and kept whole, which keeps the asterisks inside it too.
+const STRONG =
+  /(`[^`]+`)|(^|[\s(\["'])(\*{1,3})(?![\s*./\\])((?:[^*`]|`[^`]+`)*?(?:[^\s*`/\\]|`[^`]+`))\3(?=$|\s|[.,:;!?)\]"']+(?:\s|$))/g
+// A span in one to three backticks. A backtick with no partner stays.
+const CODE = /```([^`]+)```|``([^`]+)``|`([^`]+)`/g
+
+/**
+ * The first line of a text that says something, without its Markdown markers:
+ * the heading, list or quote marker it opens with, the asterisks around bold
+ * or italic text, and the backticks around code. An underscore is never taken
+ * for a marker: it is far more often part of a name (`__init__.py`).
+ */
 export function firstLine(text: unknown, max: number): string {
   if (typeof text !== 'string') {
     return ''
   }
 
   for (const raw of text.split(/\r?\n/)) {
-    const line = clean(raw.replace(/^[\s#>*+-]+/, '').replace(/[*_`]{1,3}/g, ''), max)
+    const line = BARE.test(raw) ? '' : clean(unmarked(raw), max)
 
     if (line !== '') {
       return line
@@ -56,6 +78,16 @@ export function firstLine(text: unknown, max: number): string {
   }
 
   return ''
+}
+
+/** A line without the Markdown markers it opens with and the ones that wrap a text. */
+function unmarked(line: string): string {
+  return line
+    .replace(LEAD, '')
+    .replace(STRONG, (whole: string, code?: string, before?: string, _stars?: string, text?: string) =>
+      code === undefined ? `${before ?? ''}${text ?? ''}` : whole,
+    )
+    .replace(CODE, '$1$2$3')
 }
 
 /** An age to the minute, so a drawn brief changes once a minute at most: `<1m`, `3m`, `2h 5m`. */
@@ -89,7 +121,8 @@ export function kilo(n: number): string {
     return String(value)
   }
 
-  if (value < 1_000_000) {
+  // From 999,500 the thousands would round to `1000k`: that is `1M`.
+  if (value < 999_500) {
     const thousands = value / 1000
 
     return `${thousands < 10 ? trimZero(thousands.toFixed(1)) : Math.round(thousands)}k`

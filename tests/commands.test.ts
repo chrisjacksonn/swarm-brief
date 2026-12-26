@@ -4,7 +4,16 @@ import type { Agent, Ask, Call, Limits, Problem } from '../types'
 
 import { nameAgents } from '../hooks/agents'
 import type { Named } from '../hooks/commands'
-import { agentCard, askText, findAgent, listNames, parseCommand, splitAsk } from '../hooks/commands'
+import {
+  MESSAGE_MAX,
+  agentCard,
+  askText,
+  findAgent,
+  listNames,
+  messageLength,
+  parseCommand,
+  splitAsk,
+} from '../hooks/commands'
 
 const LIMITS: Limits = {
   stallMinutes: 5,
@@ -731,14 +740,18 @@ describe('askText', () => {
     expect(askText('use  two   spaces\n\tand a tab')).toBe(`${prefix}use  two   spaces\n\tand a tab`)
   })
 
-  test('cuts a long message to 2000 characters', () => {
-    const sent = askText('x'.repeat(5000))
-    const message = sent.slice(prefix.length)
+  test('never cuts a message: one that is too long is for the caller to refuse', () => {
+    const long = 'x'.repeat(5000)
 
-    expect(sent.startsWith(prefix)).toBe(true)
-    expect(Array.from(message)).toHaveLength(2000)
-    expect(message.endsWith('\u2026')).toBe(true)
-    expect(askText('x'.repeat(2000))).toBe(`${prefix}${'x'.repeat(2000)}`)
+    expect(askText(long)).toBe(`${prefix}${long}`)
+    expect(messageLength(long)).toBeGreaterThan(MESSAGE_MAX)
+    expect(messageLength('x'.repeat(2000))).toBe(MESSAGE_MAX)
+  })
+
+  test('the length counts what is sent, in characters a person would count', () => {
+    // Spaces around it and control characters are not sent.
+    expect(messageLength('  stop\u0007 now  ')).toBe('stop now'.length)
+    expect(messageLength('\u{1f600}\u{1f600}')).toBe(2)
   })
 
   test('removes an escape character and keeps a newline inside the message', () => {

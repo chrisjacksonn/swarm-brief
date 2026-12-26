@@ -49,6 +49,9 @@ const ID_LIKE = /^(?:agent[-_ ]?)?[0-9a-f]{8,}$/i
 // The words the brief's own read opens with. An agent called that would have
 // its line read as the mod's verdict, so it is shown as what it is.
 const VERDICT = /^(?:on|off) track$/i
+// Room for a name on screen, and for the same name written out in full.
+const SHOWN = 28
+const FULL = 200
 
 /**
  * What each agent is called on screen: its name, else its task, never its id.
@@ -63,7 +66,7 @@ export function nameAgents(agents: readonly Agent[]): Map<string, string> {
   const used = new Set<string>()
 
   for (const agent of inOrder) {
-    const base = baseName(agent)
+    const base = baseName(agent, SHOWN)
     let count = (taken.get(base) ?? 0) + 1
     let name = count === 1 ? base : `${base} #${count}`
 
@@ -81,8 +84,51 @@ export function nameAgents(agents: readonly Agent[]): Map<string, string> {
   return names
 }
 
-function baseName(agent: Agent): string {
-  const name = clean(agent.name, 28)
+/** One agent's name: `name` as the screen shows it, `full` as it may be typed when the screen cuts it short. */
+export type Names = { name: string; full: string[] }
+
+/**
+ * What each agent is called, on screen and in full. A name longer than the
+ * screen has room for is cut there, and a person may still type all of it:
+ * `full` is the uncut name, with the same `#2` as the name on screen. A `#2`
+ * that only tells apart two names that look alike once cut is no part of
+ * either, so such a name counts without it as well. `full` is empty for a
+ * name that is shown whole.
+ */
+export function agentNames(agents: readonly Agent[]): Map<string, Names> {
+  const shown = nameAgents(agents)
+  const rows = agents.map(agent => {
+    const name = shown.get(agent.id) ?? ''
+    const base = baseName(agent, SHOWN)
+
+    return { id: agent.id, name, base, number: name.slice(base.length), long: baseName(agent, FULL) }
+  })
+  // The uncut name of each agent that is shown without a number.
+  const unnumbered = new Map<string, string>()
+
+  for (const row of rows) {
+    if (row.number === '') {
+      unnumbered.set(row.base, row.long)
+    }
+  }
+
+  const names = new Map<string, Names>()
+
+  for (const row of rows) {
+    const full = [`${row.long}${row.number}`]
+
+    if (row.number !== '' && unnumbered.get(row.base) !== row.long) {
+      full.push(row.long)
+    }
+
+    names.set(row.id, { name: row.name, full: full.filter(spelling => spelling !== row.name) })
+  }
+
+  return names
+}
+
+function baseName(agent: Agent, max: number): string {
+  const name = clean(agent.name, max)
 
   if (VERDICT.test(name)) {
     return `${name} (agent)`
@@ -92,7 +138,7 @@ function baseName(agent: Agent): string {
     return name
   }
 
-  const task = clean(agent.description, 28)
+  const task = clean(agent.description, max)
 
   if (task !== '') {
     return task

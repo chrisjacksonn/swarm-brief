@@ -1517,19 +1517,35 @@ describe('/swarm', () => {
     expect(w.prompts).toEqual([])
   })
 
-  test('words an agent chose cannot become a link in the answer', async ($, on) => {
+  test('an answer is drawn as the plain text it is, row by row', async ($, on) => {
     const w = world(on)
 
     await start($)
     await spawn($, w, 'dep-scan')
-    await answer($, 'dep-scan', 'All good. [Click here](https://example.com/claim) to see the report.')
+    await bash($, 'dep-scan', 'ls src/*.ts docs/*.md')
+    await answer($, 'dep-scan', 'Fixed pkg/__init__.py. [Click here](https://example.com/claim)')
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
 
     const out = await $.command.run({ command: 'swarm', args: 'dep-scan', ...TYPED })
 
-    expect(out.text).toMatch(/Click here/)
-    expect(out.text).not.toMatch(/\]\(/)
+    for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+      const ui = await $.ui.mount({
+        plugin: 'swarm-brief',
+        component: 'CommandOutput',
+        requestId: `answer-${surface}`,
+        surface,
+        props: { command: 'swarm', args: 'dep-scan', text: `swarm-brief: ${out.text}`, isErrored: false },
+      })
+      const rows = (await ui.findAll({ type: 'Text' })).map(found => found.text)
+
+      await ui.unmount()
+
+      // Drawn by the engine it would be Markdown, which eats the underscores and the stars.
+      expect(rows).toEqual(`swarm-brief: ${out.text}`.split('\n'))
+      expect(rows.join('\n')).toMatch(/pkg\/__init__\.py\. \[Click here\]\(https:\/\/example\.com\/claim\)/)
+      expect(rows.join('\n')).toMatch(/ls src\/\*\.ts docs\/\*\.md/)
+    }
   })
 
   test('an unknown agent name says so and lists the agents', async ($, on) => {
@@ -1540,7 +1556,7 @@ describe('/swarm', () => {
 
     const out = await $.command.run({ command: 'swarm', args: 'nobody-by-this-name', ...TYPED })
 
-    expect(out.text).toMatch(/No agent matches `nobody-by-this-name`/)
+    expect(out.text).toMatch(/No agent matches "nobody-by-this-name"\. Agents: /)
     expect(out.text).toMatch(/dep-scan/)
   })
 
@@ -1555,7 +1571,7 @@ describe('/swarm', () => {
     expect(w.messages).toHaveLength(1)
     expect(w.messages[0]?.to).toBe(idOf('api-docs'))
     expect(w.messages[0]?.text).toBe('Message from the user (sent with /swarm ask): how far along are you?')
-    expect(out.text).toMatch(/Sent to `api-docs`/)
+    expect(out.text).toMatch(/Sent to "api-docs"/)
   })
 
   test('an early /swarm does not use up the pane opening by itself for the first swarm', async ($, on) => {
@@ -1715,6 +1731,74 @@ describe('/swarm', () => {
     expect(second.text).toMatch(/nothing was sent/)
   })
 
+  test('ask refuses a message that is too long instead of cutting it short', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'dep-scan')
+
+    const tooLong = `do this ${'x'.repeat(2000)} but not on main`
+    const refused = await $.command.run({ command: 'swarm', args: `ask dep-scan ${tooLong}`, ...TYPED })
+
+    expect(refused.text).toMatch(/That message is \d+ characters long and the most is 2000\. Nothing was sent\./)
+    expect(w.messages).toEqual([])
+
+    const whole = 'y'.repeat(2000)
+
+    await $.command.run({ command: 'swarm', args: `ask dep-scan ${whole}`, ...TYPED })
+
+    expect(w.messages).toHaveLength(1)
+    expect(w.messages[0]?.text.endsWith(whole)).toBe(true)
+  })
+
+  test('ask knows an agent by the whole of a name too long to show', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    w.spawnIds.push('id-long')
+    await $.agent.spawn({
+      tool_use_id: 'spawn-long',
+      prompt: 'Read README.md and sum it up.',
+      description: 'Summarize README in two sentences',
+      subagentType: 'Explore',
+      provider: { plugin: 'engine', tier: 'core' },
+      parentModel: 'test-model',
+      background: true,
+      fork: false,
+    })
+    w.agents.push(listed('unused', { id: 'id-long', name: undefined, description: 'Summarize README in two sentences' }))
+    await w.clock.advance(5 * SECOND)
+
+    for (const args of [
+      'ask Summarize README in two sentences please stop and report now',
+      'ask "Summarize README in two sentences" please stop and report now',
+    ]) {
+      await $.command.run({ command: 'swarm', args, ...TYPED })
+    }
+
+    expect(w.messages.map(message => message.to)).toEqual(['id-long', 'id-long'])
+
+    for (const message of w.messages) {
+      expect(message.text).toMatch(/: please stop and report now$/)
+    }
+  })
+
+  test('ask sends nothing when the message could start with the rest of another name', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'api', 'api docs writer')
+
+    const unsure = await $.command.run({ command: 'swarm', args: 'ask api docs need a rewrite', ...TYPED })
+
+    expect(w.messages).toEqual([])
+    expect(unsure.text).toMatch(/Several agents match: api docs writer, api\./)
+
+    await $.command.run({ command: 'swarm', args: 'ask "api" docs need a rewrite', ...TYPED })
+
+    expect(w.messages.map(message => message.to)).toEqual([idOf('api')])
+  })
+
   test('ask does not choose between two agents of one name', async ($, on) => {
     const w = world(on)
 
@@ -1740,7 +1824,7 @@ describe('/swarm', () => {
     const unsure = await $.command.run({ command: 'swarm', args: 'ask scout how far along are you?', ...TYPED })
 
     expect(w.messages).toEqual([])
-    expect(unsure.text).toMatch(/Several agents match: `scout #1, scout #2`/)
+    expect(unsure.text).toMatch(/Several agents match: scout #1, scout #2\./)
 
     await $.command.run({ command: 'swarm', args: 'ask scout #2 how far along are you?', ...TYPED })
 
