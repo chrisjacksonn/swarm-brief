@@ -1,0 +1,263 @@
+// The types every file of the mod shares, and the mod's `$.state` contract.
+// Type-only: nothing here exists at run time.
+
+// ---------------------------------------------------------------------------
+// Limits: the shape of the one config block at the top of hooks/register.tsx
+// ---------------------------------------------------------------------------
+
+export type Limits = {
+  /** Stalled: minutes with no activity, unless a tool call is still running. */
+  stallMinutes: number
+  /** Looping: the same tool call with the same input this many times. */
+  loopSameCalls: number
+  /** Looping: the same call failing this many times in a row. */
+  loopFailStreak: number
+  /** An unanswered permission ask counts as "needs you" after this many seconds. */
+  needsYouAfterSeconds: number
+  /** The pane opens by itself once this many subagents are running. */
+  autoOpenAgents: number
+  /** The written part: at most one model call per this many seconds. */
+  writeEverySeconds: number
+  /** Counts start over when a swarm starts this long after the last one ended. */
+  newSwarmAfterIdleMinutes: number
+  /** How often the mod looks at the swarm, in seconds. */
+  tickSeconds: number
+  /** Characters of an agent's task sent to the model. */
+  trimTask: number
+  /** Characters of an agent's latest message sent to the model. */
+  trimMessage: number
+  /** Characters of an agent's final result sent to the model. */
+  trimResult: number
+  /** Most agents described in one model call. */
+  maxAgentsPerWrite: number
+  /** The model the written part uses: an alias or a full model id. */
+  model: string
+  /** Output cap for one written part, in tokens. */
+  maxOutputTokens: number
+  /** Give up on a model call after this many seconds. */
+  modelTimeoutSeconds: number
+}
+
+// ---------------------------------------------------------------------------
+// What the tracker keeps about each agent (in memory, rebuilt after a reload)
+// ---------------------------------------------------------------------------
+
+/** Where an agent stands. The engine's own words for it. */
+export type AgentState =
+  | 'pending'
+  | 'running'
+  | 'waiting'
+  | 'idle'
+  | 'completed'
+  | 'failed'
+  | 'killed'
+
+/** One tool call an agent made. */
+export type Call = {
+  /** The call's id (tool_use_id). */
+  id: string
+  tool: string
+  /** The tool plus its whole input, in a stable spelling: equal means "the same call". */
+  sig: string
+  /** A short, readable form for evidence lines: `npm test auth.spec`, `edit src/a.ts`. */
+  summary: string
+  startedAt: number
+  /** Absent while the call is still running. */
+  endedAt?: number
+  /** Set when it ended: true when it errored or was refused. */
+  failed?: boolean
+  /** The absolute path this call edits, for Edit, Write and NotebookEdit. */
+  edits?: string
+}
+
+/** Something an agent is waiting on the person for. */
+export type Ask = {
+  /** The id of the tool call that asks (tool_use_id). */
+  id: string
+  /** Plain words: `wants to run git push`, `asks "Drop the table?"`. */
+  what: string
+  /** When the ask opened. */
+  since: number
+}
+
+export type Agent = {
+  id: string
+  /** The name it was spawned under, when it has one. */
+  name?: string
+  /** Its task in a few words. */
+  description: string
+  /** The agent type it was spawned as (general-purpose, Explore, ...). */
+  type: string
+  parentId?: string
+  /** The folder it works in: its own worktree, else the session's. */
+  cwd?: string
+  /** The full task text, when the spawn was heard. */
+  prompt?: string
+  /** False for an agent known only from events, which is how workflow agents appear. */
+  isListed: boolean
+  isWorkflow: boolean
+  state: AgentState
+  startedAt: number
+  /** Set once it has ended (completed, failed or killed). */
+  endedAt?: number
+  /** The last time it did anything the mod can see. */
+  lastActivityAt: number
+  tokenCount: number
+  /** Its progress summary from the engine, when it has one. */
+  label?: string
+  /** Tool calls in flight, oldest first. */
+  running: Call[]
+  /** Finished tool calls, oldest first, bounded. */
+  recent: Call[]
+  /** Absolute path to the time of its last successful edit by this agent. */
+  edited: Record<string, number>
+  /** Open asks, oldest first. */
+  asks: Ask[]
+  /** Its final text, once a run of it has ended. */
+  answer?: string
+  /** Why its last run ended. */
+  endReason?: 'answer' | 'aborted' | 'refusal' | 'error'
+  /** Which swarm it belongs to (see Tracker.swarm). */
+  swarm: number
+}
+
+/** What the tracker reads of one `$.agent.list()` entry. */
+export type Listed = {
+  id: string
+  name?: string
+  description: string
+  type: string
+  status: AgentState
+  parentId?: string
+  cwd: string
+  label: string
+  startTime: number
+  tokenCount: number
+  /** `lastRequest.at`: when its latest model request was sent. */
+  lastRequestAt?: number
+}
+
+/** What the tracker reads of one `agent.spawn` event and its answer. */
+export type SpawnNote = {
+  agentId: string
+  description: string
+  type: string
+  prompt: string
+  name?: string
+  parentId?: string
+  cwd?: string
+  isWorkflow: boolean
+  /** True when the spawn wakes an agent that had ended. */
+  isResume: boolean
+}
+
+/** What the tracker reads of one tool call as it starts. */
+export type CallNote = {
+  id: string
+  tool: string
+  /** The tool's own arguments (no reserved keys). */
+  input: Record<string, unknown>
+}
+
+/** What the tracker reads of one `turn.complete` of an agent. */
+export type TurnEndNote = {
+  answer: string
+  reason: 'answer' | 'aborted' | 'refusal' | 'error'
+}
+
+export type Tracker = {
+  agents: Map<string, Agent>
+  /** The current swarm's number. Counts cover this swarm alone. */
+  swarm: number
+  /** When the current swarm's last agent ended, or null while one is active. */
+  swarmEndedAt: number | null
+}
+
+// ---------------------------------------------------------------------------
+// Problem checks
+// ---------------------------------------------------------------------------
+
+export type ProblemKind = 'failed' | 'stopped' | 'stalled' | 'looping' | 'clashing'
+
+export type Problem = {
+  /** Stable for one problem, so it is notified once: `stalled:<agent id>`. */
+  key: string
+  kind: ProblemKind
+  /** The agents involved, sorted. */
+  agentIds: string[]
+  /** Plain words with the proof, naming no agent: `quiet for 7m with no tool running`. */
+  evidence: string
+}
+
+// ---------------------------------------------------------------------------
+// The written part (one small-model call for the whole swarm)
+// ---------------------------------------------------------------------------
+
+export type Finding = {
+  /** The finished agents this finding is about. */
+  agentIds: string[]
+  text: string
+}
+
+export type Written = {
+  /** When the model wrote it. */
+  at: number
+  /** The one-line overall read. */
+  read: string
+  findings: Finding[]
+}
+
+export type Tokens = { calls: number; input: number; output: number }
+
+// ---------------------------------------------------------------------------
+// What `$.state` holds for the mod (survives a hot reload)
+// ---------------------------------------------------------------------------
+
+/** One row of the pane: `who: text`. */
+export type Line = { who: string; text: string }
+
+/** Everything the pane draws, already in words. */
+export type Brief = {
+  /** False before any subagent has been seen. */
+  hasAgents: boolean
+  /** `24 agents: 15 done, 7 working, 2 need you` */
+  counts: string
+  needs: Line[]
+  /** How many more agents need you than `needs` lists. */
+  moreNeeds: number
+  problems: Line[]
+  moreProblems: number
+  /** `Since you last looked (8m ago)` */
+  sinceTitle: string
+  since: Line[]
+  moreSince: number
+  /** The model's one-line read, or null when there is none. */
+  read: string | null
+  /** Set when the last model call failed: how old the written part is, and why. */
+  stale: string | null
+  /** The brief's own running token use, or null before the first call. */
+  footer: string | null
+}
+
+/** The mod's bookkeeping that must outlive a reload. */
+export type Memo = {
+  /** "Since you last looked" is measured from here. */
+  since: number
+  /** The last time the person ran /brief or pressed Caught up. */
+  lookedAt: number
+  /** Keys of the problems and asks already notified, oldest first, bounded. */
+  notified: string[]
+  tokens: Tokens
+  written: Written | null
+  /** The last model call's failure, cleared by the next success. */
+  writeError: { at: number; why: string } | null
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'swarm-brief': {
+      brief: Shaped<Brief>
+      memo: Shaped<Memo>
+    }
+  }
+}

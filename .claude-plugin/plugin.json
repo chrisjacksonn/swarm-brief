@@ -8,5 +8,6 @@
   },
   "homepage": "https://github.com/chrisjacksonn/swarm-brief",
   "repository": "https://github.com/chrisjacksonn/swarm-brief",
-  "keywords": ["subagents", "swarm", "brief", "pane", "mod"]
+  "keywords": ["subagents", "swarm", "brief", "pane", "mod"],
+  "types": "./types/index.d.ts"
 }
