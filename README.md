@@ -13,7 +13,7 @@
 
 | You type | What happens |
 | --- | --- |
-| `/swarm` | Sums up the whole swarm in a live pane: who needs you, what looks wrong, what finished |
+| `/swarm` | Live summary: who needs you, what looks wrong, what finished |
 | `/swarm <agent name>` | Sums up that one agent in a few lines |
 | `/swarm ask <agent name> <message>` | Sends that agent your message |
 
