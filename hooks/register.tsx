@@ -9,10 +9,11 @@ import { findProblems } from './checks'
 import { agentCard, askText, findAgent, listNames, parseCommand, splitAsk } from './commands'
 import { drawPane } from './pane'
 import { pastOf, restorePast } from './past'
-import { clean } from './text'
+import { clean, hash } from './text'
 import {
   activeCount,
   createTracker,
+  noteAlive,
   noteAsk,
   noteCallAllowed,
   noteCallEnd,
@@ -26,15 +27,18 @@ import {
   addUsage,
   buildRequest,
   decideWrite,
+  fingerprint,
   parseReply,
   pickChanges,
   swarmSignature,
 } from './written'
 
 // ===========================================================================
-// CONFIG: every limit the mod uses, in one place.
+// CONFIG: the limits you may want to change, in one place.
 // Change a number and save. A mod loaded from its folder reloads by itself;
-// an installed one picks it up at /reload-plugins.
+// an installed one picks it up at /reload-plugins. Setting stallMinutes,
+// loopSameCalls or loopFailStreak to 0 turns that check off.
+// (Sizes that only bound memory sit beside the code that uses them.)
 // ===========================================================================
 const LIMITS: Limits = {
   // Problem checks
@@ -77,6 +81,14 @@ const IN_AN_AGENT = /./
 
 // The keys a tool call carries beside the tool's own arguments.
 const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'consent'])
+// An argument longer than this (a whole file being written, say) is kept as
+// its start, its length and a hash of its first part, so that noting a call
+// costs the same however large its input is.
+const LONG_ARGUMENT = 4000
+// The most finished agents named in one request, so the reply always fits.
+const MAX_FINISHED_SENT = 20
+// The person's own typing: at the terminal, or from their phone over Remote Control.
+const FROM_THE_PERSON = new Set(['composer', 'bridge'])
 
 // With nothing running, the list of agents is read every sixth look only.
 const QUIET_LIST_EVERY = 6
@@ -144,6 +156,8 @@ let timer: { cancel: () => void } | undefined
 let ticks = 0
 let looking: Promise<void> | undefined
 let lookingSince = 0
+// Counts the looks started, so one that was given up on can tell it is stale.
+let lookNumber = 0
 let quietLooks = 0
 let failures = 0
 let isListDue = true
@@ -162,6 +176,8 @@ let isWriting = false
 let writingSince = 0
 let isFinalOwed = false
 let lastWriteAt = 0
+// The swarm as it stood when a call last failed: the same request is not made twice.
+let failedFor = ''
 // A swarm in which nothing has happened yet. The written part starts out as
 // "made for" this, so the first call waits for a real change.
 const NOTHING_YET = swarmSignature({ agents: [], problems: [], limits: LIMITS, now: 0 })
@@ -225,11 +241,15 @@ function inputOf(e: object): Record<string, unknown> {
 
   for (const [key, value] of Object.entries(e)) {
     if (!RESERVED.has(key)) {
-      input[key] = value
+      input[key] = typeof value === 'string' && value.length > LONG_ARGUMENT ? shortened(value) : value
     }
   }
 
   return input
+}
+
+function shortened(value: string): string {
+  return `${value.slice(0, 500)} [${value.length} characters, ${hash(value.slice(0, 65_536))}]`
 }
 
 function allAgents(): Agent[] {
@@ -267,25 +287,48 @@ async function loadMemo($: EngineInterface): Promise<void> {
   const past = await read($, pastAtom)
 
   restorePast(tracker, past)
-  remembered = JSON.stringify(past)
+  remembered = pastKey()
+  openedForSwarm = past.paneOpenedFor ?? 0
   published = JSON.stringify(await read($, briefAtom))
+
+  // The model was told of these before the reload: they are not described again.
+  for (const agent of tracker.agents.values()) {
+    if (isEnded(agent)) {
+      sent[agent.id] = fingerprint(agent, '')
+    }
+  }
+}
+
+/** Changes exactly when what is stored of the past would. Cheap: it is asked at every look. */
+function pastKey(): string {
+  let ended = 0
+  let latest = 0
+
+  for (const agent of tracker.agents.values()) {
+    if (isEnded(agent)) {
+      ended += 1
+      latest = Math.max(latest, agent.endedAt ?? 0)
+    }
+  }
+
+  return `${tracker.swarm}|${tracker.swarmEndedAt}|${ended}|${latest}|${openedForSwarm}`
 }
 
 /** Keeps the ended agents where a reload of the mod can find them again. */
 async function savePast($: EngineInterface): Promise<void> {
-  const past = pastOf(tracker)
-  const spelled = JSON.stringify(past)
+  const key = pastKey()
 
-  if (spelled !== remembered) {
-    remembered = spelled
+  if (key !== remembered) {
+    const past: Past = { ...pastOf(tracker), paneOpenedFor: openedForSwarm }
+
+    remembered = key
     await update($, pastAtom, () => past)
   }
 }
 
 async function saveMemo($: EngineInterface): Promise<void> {
-  const value = memo
-
-  await update($, memoAtom, () => value)
+  // The memo as it stands when the write lands, so an older save can never land last.
+  await update($, memoAtom, () => memo)
 }
 
 /** Builds the brief from what is known now and redraws the pane when it changed. */
@@ -342,6 +385,10 @@ function look($: EngineInterface, mayWrite: boolean): Promise<void> {
 }
 
 async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
+  lookNumber += 1
+
+  const mine = lookNumber
+
   try {
     const now = await syncClock($)
     const isBusy = activeCount(tracker) > 0
@@ -355,7 +402,15 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
 
     if (quietLooks % QUIET_LIST_EVERY === 0) {
       isListDue = false
-      syncList(tracker, (await $.agent.list()).filter(info => info != null).map(toListed), LIMITS, now)
+
+      const listed = (await $.agent.list()).filter(info => info != null).map(toListed)
+
+      // This look was given up on and a newer one has run: its list is old news.
+      if (mine !== lookNumber) {
+        return
+      }
+
+      syncList(tracker, listed, LIMITS, now)
     }
 
     const agents = allAgents()
@@ -386,9 +441,16 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
     report($, 'reading the swarm', error)
 
     if (failures >= MAX_FAILURES && timer !== undefined) {
-      timer.cancel()
+      const stopped = timer
+
       timer = undefined
       report($, 'the mod (it paused itself; /swarm starts it again)', error)
+
+      try {
+        stopped.cancel()
+      } catch {
+        // Already gone.
+      }
     }
   }
 }
@@ -450,9 +512,13 @@ async function tendPane($: EngineInterface): Promise<boolean> {
 // One notification when an agent starts needing the person or first looks wrong
 // ---------------------------------------------------------------------------
 
+// What is kept of notifications no longer on show, so the list cannot grow for ever.
+const OLD_KEYS_KEPT = 200
+const CLASHING = 'clashing-agent:'
+
 async function notify($: EngineInterface, agents: Agent[], problems: Problem[], now: number): Promise<void> {
   const names = nameAgents(agents)
-  const found: { key: string; text: string; isStop: boolean }[] = []
+  const found: { key: string; text: string; isStop: boolean; clashing: string[] }[] = []
 
   for (const agent of agents) {
     for (const ask of openAsks(agent, LIMITS, now)) {
@@ -460,6 +526,7 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
         key: `ask:${agent.id}:${ask.id}`,
         text: `${names.get(agent.id) ?? 'An agent'} needs you: ${ask.what}`,
         isStop: false,
+        clashing: [],
       })
     }
   }
@@ -475,30 +542,62 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
         key: problem.key,
         text: `${who}: ${KIND_WORDS[problem.kind]}, ${problem.evidence}`,
         isStop: problem.kind === 'stopped',
+        clashing: problem.kind === 'clashing' ? problem.agentIds : [],
       })
     }
   }
 
-  const fresh = found.filter(item => !memo.notified.includes(item.key))
+  const known = new Set(memo.notified)
+  const fresh = found.filter(item => !known.has(item.key))
 
   if (fresh.length === 0) {
     return
   }
 
-  // Remembered before anything is shown, so nothing below can repeat one.
-  memo = { ...memo, notified: [...memo.notified, ...fresh.map(item => item.key)].slice(-400) }
-  await saveMemo($)
-
   // Agents that stop right after the person pressed Stop are no news to them.
+  // And a clash is news only when it brings in an agent not already known to
+  // be clashing: one pair on six files is still the one problem.
   const isOwnStop = now - stoppedAt < STOP_EXPLAINS_MS
-  const worth = fresh.filter(item => !(item.isStop && isOwnStop))
+  const worth = fresh.filter(
+    item =>
+      !(item.isStop && isOwnStop) &&
+      (item.clashing.length === 0 || item.clashing.some(id => !known.has(`${CLASHING}${id}`))),
+  )
 
-  if (worth.length === 0) {
-    return
+  // Remembered before anything is shown, so nothing below can repeat one. A
+  // key that is still on show is never dropped: dropped, it would be news
+  // again at the next look.
+  const live = new Set(found.map(item => item.key))
+  const isKept = (key: string) =>
+    live.has(key) || (key.startsWith(CLASHING) && tracker.agents.has(key.slice(CLASHING.length)))
+  const added = fresh.flatMap(item => [item.key, ...item.clashing.map(id => `${CLASHING}${id}`)])
+
+  memo = {
+    ...memo,
+    notified: [
+      ...memo.notified.filter(key => !isKept(key)).slice(-OLD_KEYS_KEPT),
+      ...memo.notified.filter(isKept),
+      ...added.filter(key => !known.has(key)),
+    ],
   }
 
-  const more = worth.length > 3 ? ` (+${worth.length - 3} more)` : ''
-  const text = clean(`${worth.slice(0, 3).map(item => item.text).join(' | ')}${more}`, 400)
+  try {
+    await saveMemo($)
+  } catch (error) {
+    // Kept in memory all the same: the notification still goes out, once.
+    report($, 'remembering a notification', error)
+  }
+
+  if (worth.length > 0) {
+    const more = worth.length > 3 ? ` (+${worth.length - 3} more)` : ''
+
+    // Not awaited: the person's own notification hooks run first and may be slow.
+    void announce($, clean(`${worth.slice(0, 3).map(item => item.text).join(' | ')}${more}`, 400))
+  }
+}
+
+/** A native notification where the person has a channel for one, else a toast inside Claude Code. */
+async function announce($: EngineInterface, text: string): Promise<void> {
   let isShown = false
 
   try {
@@ -510,8 +609,12 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
     isShown = false
   }
 
-  if (!isShown) {
-    $.ui.toast(text)
+  try {
+    if (!isShown) {
+      $.ui.toast(text)
+    }
+  } catch {
+    // Nothing more to try.
   }
 }
 
@@ -583,7 +686,8 @@ async function write(
     const decision = decideWrite({
       now,
       lastWriteAt,
-      isDirty: signature !== writtenFor(),
+      // A change since the last brief, and not the very state a call just failed on.
+      isDirty: signature !== writtenFor() && signature !== failedFor,
       activeCount: active,
       isFinalOwed,
       isPaneOpen,
@@ -614,9 +718,11 @@ async function write(
     const latest = await readLatest($, agents)
     const picked = pickChanges({ agents, names, sent, latest, limits: LIMITS, now })
     const brief = buildBrief({ agents, swarm: tracker.swarm, problems, memo, limits: LIMITS, now })
-    const finished = agents.filter(
-      agent => agent.state === 'completed' && agent.endedAt !== undefined && agent.endedAt >= memo.since,
-    )
+    // The newest of what finished, few enough that a finding for each fits in one reply.
+    const finished = agents
+      .filter(agent => agent.state === 'completed' && agent.endedAt !== undefined && agent.endedAt >= memo.since)
+      .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
+      .slice(0, MAX_FINISHED_SENT)
     const finishedIds = new Set(finished.map(agent => agent.id))
     // The model starts from its earlier findings for the agents still listed.
     const previous =
@@ -663,17 +769,20 @@ async function write(
       memo = {
         ...memo,
         written: { at, read: parsed.read, findings: [...parsed.findings, ...kept] },
-        // Agents the cap left out are told of in the next call, so this one is not the last word.
-        writtenFor: picked.skipped > 0 ? null : signature,
+        writtenFor: signature,
         writeError: null,
       }
+      failedFor = ''
       sent = { ...sent, ...picked.prints }
     } else {
       memo = { ...memo, writeError: { at, why: whyFailed(answer) } }
+      // Not asked again until something else changes: the same request would fail the same way.
+      failedFor = signature
     }
   } catch (error) {
     // The engine refused to send it (a blocked model, say), or another mod did.
     memo = { ...memo, writeError: { at: nowMs(), why: 'the request was refused' } }
+    failedFor = signature
     report($, 'the written part', error)
   } finally {
     isWriting = false
@@ -716,19 +825,35 @@ function whyFailed(answer: { isAnswered: boolean; reason?: string; error?: strin
 // (Claude Code ships a /brief of its own and refuses that name to a mod.)
 // ---------------------------------------------------------------------------
 
-/** A command's lines, kept as lines where the row is drawn as Markdown. */
-function asRow(text: string): string {
-  return text.split('\n').join('  \n')
+// A command's answer is drawn as Markdown, and names, tasks and results are
+// words an agent chose. They are shown as code, so none of them can turn into
+// a link or a heading.
+
+/** Several lines as one block of plain text. */
+function block(text: string): string {
+  return ['```text', text.replace(/`{3,}/g, '``'), '```'].join('\n')
+}
+
+/** A name, or what the person typed, as plain text inside a sentence. */
+function quote(text: string): string {
+  return `\`${clean(text, 200).replace(/`/g, "'")}\``
 }
 
 function named(agents: Agent[]): { id: string; name: string }[] {
   const names = nameAgents(agents)
 
-  // The current swarm first, so a short name finds a live agent before an old one.
+  // The current swarm first, so that a short name finds a live agent before an old one.
   return [...agents]
     .sort((a, b) => b.swarm - a.swarm || a.startedAt - b.startedAt)
     .map(agent => ({ id: agent.id, name: names.get(agent.id) ?? '' }))
     .filter(entry => entry.name !== '')
+}
+
+/** The agents by name, for an answer that could not settle on one. */
+function namesOf(agents: Agent[]): string {
+  const all = named(agents)
+
+  return all.length === 0 ? 'none yet' : quote(listNames(all, 8))
 }
 
 async function openBrief($: EngineInterface): Promise<string> {
@@ -737,10 +862,8 @@ async function openBrief($: EngineInterface): Promise<string> {
   const opened = await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
 
   openedForSwarm = tracker.swarm
-
-  if (timer === undefined) {
-    arm($)
-  }
+  // Always: a timer the engine ended would otherwise never start again.
+  arm($)
 
   const now = await syncClock($)
 
@@ -759,7 +882,8 @@ async function openBrief($: EngineInterface): Promise<string> {
     return 'No subagents yet. The brief fills in when agents start.'
   }
 
-  return opened.isPlaced ? brief.counts : briefText(brief)
+  // The counts are the mod's own words. The whole brief holds the agents' too.
+  return opened.isPlaced ? brief.counts : block(briefText(brief))
 }
 
 async function showAgent($: EngineInterface, query: string): Promise<string> {
@@ -771,34 +895,42 @@ async function showAgent($: EngineInterface, query: string): Promise<string> {
   const found = findAgent(query, named(agents))
 
   if (found.kind === 'none') {
-    return `No agent matches "${clean(query, 60)}". Agents: ${listNames(named(agents), 8)}.`
+    return `No agent matches ${quote(query)}. Agents: ${namesOf(agents)}.`
   }
 
   if (found.kind === 'many') {
-    return `Several agents match "${clean(query, 60)}": ${found.names.slice(0, 8).join(', ')}. Type more of the name.`
+    return `Several agents match ${quote(query)}: ${quote(found.names.slice(0, 8).join(', '))}. Type more of the name.`
   }
 
   const agent = tracker.agents.get(found.id)
 
   if (agent === undefined) {
-    return `No agent matches "${clean(query, 60)}".`
+    return `No agent matches ${quote(query)}.`
   }
 
   const latest = (await readLatest($, [agent]))[agent.id] ?? null
   const finding = memo.written?.findings.find(entry => entry.agentIds.includes(agent.id))?.text ?? null
 
-  return agentCard({
-    agent,
-    name: found.name,
-    problems: findProblems(agents, LIMITS, now),
-    finding,
-    latest,
-    limits: LIMITS,
-    now,
-  })
+  return block(
+    agentCard({
+      agent,
+      name: found.name,
+      problems: findProblems(agents, LIMITS, now),
+      finding,
+      latest,
+      limits: LIMITS,
+      now,
+    }),
+  )
 }
 
-async function askAgent($: EngineInterface, rest: string): Promise<string> {
+async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean): Promise<string> {
+  // A message goes out in the person's name, so only what they typed themselves
+  // is sent: never a command another mod, a schedule or another session ran.
+  if (!isFromPerson) {
+    return 'Nothing was sent: /swarm ask only sends what you type yourself.'
+  }
+
   isListDue = true
   await look($, false)
 
@@ -806,15 +938,15 @@ async function askAgent($: EngineInterface, rest: string): Promise<string> {
   const found = splitAsk(rest, named(agents))
 
   if (found.kind === 'none') {
-    return `No agent matches that. Use /swarm ask <agent name> <message>. Agents: ${listNames(named(agents), 8)}.`
+    return `No agent has that name, so nothing was sent. Use /swarm ask <agent name> <message>, with the name in quotes if it could be read two ways. Agents: ${namesOf(agents)}.`
   }
 
   if (found.kind === 'many') {
-    return `Several agents match: ${found.names.slice(0, 8).join(', ')}. Type more of the name. Nothing was sent.`
+    return `Several agents match: ${quote(found.names.slice(0, 8).join(', '))}. Type the one you mean. Nothing was sent.`
   }
 
   if (found.rest.trim() === '') {
-    return `Add a message: /swarm ask ${found.name} <message>. Nothing was sent.`
+    return `Add a message: /swarm ask ${quote(found.name)} <message>. Nothing was sent.`
   }
 
   const agent = tracker.agents.get(found.id)
@@ -822,14 +954,14 @@ async function askAgent($: EngineInterface, rest: string): Promise<string> {
   const result = await $.session.send({ to: { agentId: found.id }, text: askText(found.rest) })
 
   if (!result.isDelivered) {
-    return `Could not send to ${found.name}: ${clean(result.reason, 160)}.`
+    return `Could not send to ${quote(found.name)}: ${quote(result.reason)}.`
   }
 
   isListDue = true
 
   return wasEnded
-    ? `Sent to ${found.name}. It had already finished, so this wakes it up again.`
-    : `Sent to ${found.name}. It reads the message at its next step.`
+    ? `Sent to ${quote(found.name)}. It had already finished, so this wakes it up again.`
+    : `Sent to ${quote(found.name)}. It reads the message at its next step.`
 }
 
 async function caughtUp($: EngineInterface): Promise<void> {
@@ -891,11 +1023,11 @@ export const register: Register = on => {
         command.kind === 'open'
           ? await openBrief($)
           : command.kind === 'ask'
-            ? await askAgent($, command.rest)
+            ? await askAgent($, command.rest, FROM_THE_PERSON.has(e.origin.kind))
             : await showAgent($, command.query)
 
       // For the person alone: where the engine allows, the model is not sent it.
-      return { text: asRow(text), isTextDisplayOnly: true as const }
+      return { text, isTextDisplayOnly: true as const }
     } catch (error) {
       report($, '/swarm', error)
 
@@ -970,15 +1102,26 @@ export const register: Register = on => {
     }
   })
 
-  // Only for the tools whose run and end are heard too: an ask nothing would
-  // ever close is worse than one that is not listed.
-  on('tool.check', { tool: WATCHED, agentId: IN_AN_AGENT }, ($, e, next) => {
+  on('tool.check', { agentId: IN_AN_AGENT }, ($, e, next) => {
     // The verdict goes up exactly as it came: this only reads it on the way.
     const verdict = next(e)
     const agentId = e.agentId
     const callId = e.tool_use_id
 
-    if (agentId !== undefined && callId !== undefined && tracker.agents.has(agentId)) {
+    if (agentId === undefined || callId === undefined || !tracker.agents.has(agentId)) {
+      return verdict
+    }
+
+    try {
+      // Every call passes here, the web ones too: a sign the agent is at work.
+      noteAlive(tracker, agentId, nowMs())
+    } catch (error) {
+      report($, 'noting a call', error)
+    }
+
+    // An ask is only followed for the tools whose run and end are heard too.
+    // One that nothing would ever close is worse than one that is not listed.
+    if (WATCHED.test(e.tool)) {
       verdict.then(
         settled => {
           try {
