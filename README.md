@@ -86,21 +86,6 @@ flowchart TD
 
 `register.tsx` is the only file that talks to Claude Code: it makes every call and passes data between the others. The rest, also in `hooks/`, are plain functions.
 
-<details>
-<summary>Not verified</summary>
-
-It was run on Claude Code 2.1.358 on macOS, in a scripted terminal. Not tried, or not seen to work:
-
-- The pane's **Caught up** button (clears what finished) from the keyboard. Clicking it works.
-- A native notification. Only the toast inside Claude Code was seen.
-- The desktop app, VS Code and mobile. Tests draw the pane for each, but it was only looked at in a terminal.
-- A plan waiting for approval under NEEDS YOU. Covered by tests only.
-- `/swarm ask` to a workflow agent.
-- Teammates in a terminal pane of their own. They are counted, but never judged stalled, looping or clashing.
-- Sessions served to another machine, and Code Mode. The docs say a mod that watches tools limits both.
-
-</details>
-
 ## Tests
 
 ```
