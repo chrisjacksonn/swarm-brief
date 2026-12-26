@@ -197,8 +197,9 @@ describe('noteSpawn', () => {
 
   test('adds to an agent the list showed first, and an empty field erases nothing', () => {
     const t = synced(listed({ name: 'dep-scan' }))
+    const again = spawn({ description: '', prompt: 'The full task text.', isWorkflow: true })
 
-    noteSpawn(t, spawn({ description: '', prompt: 'The full task text.', isWorkflow: true }), LIMITS, T0 + SECOND)
+    noteSpawn(t, again, LIMITS, T0 + SECOND)
 
     const agent = agentOf(t)
 
@@ -375,7 +376,7 @@ describe('edited files', () => {
     const t = spawned({ cwd: '/repo' })
 
     noteCallStart(t, 'a1', call('w1', 'Write', { file_path: '/repo/notes.md', content: 'hi' }), T0 + SECOND)
-    noteCallStart(t, 'a1', call('n1', 'NotebookEdit', { notebook_path: 'lab/run.ipynb', new_source: 'x = 1' }), T0 + SECOND)
+    noteCallStart(t, 'a1', call('n1', 'NotebookEdit', { notebook_path: 'lab/run.ipynb' }), T0 + SECOND)
     noteCallEnd(t, 'a1', 'w1', false, T0 + 2 * SECOND)
     noteCallEnd(t, 'a1', 'n1', false, T0 + 3 * SECOND)
 
@@ -466,7 +467,9 @@ describe('asks', () => {
     noteAsk(t, 'a1', edit('/repo/package.json', 'bump'), T0 + 2 * SECOND)
     noteCallAllowed(t, 'a1', 'push', T0 + 3 * SECOND)
 
-    expect(agentOf(t).asks).toEqual([{ id: 'bump', what: 'wants to edit package.json', since: T0 + 2 * SECOND }])
+    expect(agentOf(t).asks).toEqual([
+      { id: 'bump', what: 'wants to edit package.json', since: T0 + 2 * SECOND },
+    ])
   })
 
   test('waiting on the person is no activity, an allowed call is', () => {
@@ -480,6 +483,34 @@ describe('asks', () => {
     noteCallAllowed(t, 'a1', 'call-1', T0 + MINUTE)
 
     expect(agentOf(t).lastActivityAt).toBe(T0 + MINUTE)
+  })
+
+  test('a question stays open when its call is reported allowed, and closes when the call ends', () => {
+    const t = spawned()
+    const question = { question: 'Drop the users table?', header: 'Schema', options: [], multiSelect: false }
+
+    noteCallStart(t, 'a1', call('q1', 'AskUserQuestion', { questions: [question] }), T0 + SECOND)
+    // The engine may say "allowed" before the person has answered: the question is the call itself.
+    noteCallAllowed(t, 'a1', 'q1', T0 + 2 * SECOND)
+
+    expect(agentOf(t).asks.map(ask => ask.id)).toEqual(['q1'])
+
+    noteCallEnd(t, 'a1', 'q1', false, T0 + MINUTE)
+
+    expect(agentOf(t).asks).toEqual([])
+  })
+
+  test('a plan waiting for approval stays open the same way', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', call('p1', 'ExitPlanMode', {}), T0 + SECOND)
+    noteCallAllowed(t, 'a1', 'p1', T0 + 2 * SECOND)
+
+    expect(agentOf(t).asks).toEqual([{ id: 'p1', what: 'wants its plan approved', since: T0 + SECOND }])
+
+    noteCallEnd(t, 'a1', 'p1', false, T0 + MINUTE)
+
+    expect(agentOf(t).asks).toEqual([])
   })
 
   test('a question to the person is an ask from the start of its call', () => {
@@ -508,7 +539,8 @@ describe('asks', () => {
 
     expect(agentOf(t).asks).toEqual([{ id: 'p1', what: 'wants its plan approved', since: T0 + SECOND }])
 
-    noteCallAllowed(t, 'a1', 'p1', T0 + MINUTE)
+    // Approved: the call ends, and with it the ask.
+    noteCallEnd(t, 'a1', 'p1', false, T0 + MINUTE)
 
     expect(agentOf(t).asks).toEqual([])
   })
@@ -566,16 +598,18 @@ describe('syncList', () => {
 
   test('an agent first seen ended takes the last time it was seen at work as its end', () => {
     const t = createTracker()
-    const asked = listed({ id: 'asked', status: 'completed', startTime: T0 - HOUR, lastRequestAt: T0 - 50 * MINUTE })
-    const silent = listed({ id: 'silent', status: 'failed', startTime: T0 - HOUR })
+    const start = T0 - HOUR
+    const lastSeen = start + 10 * MINUTE
+    const asked = listed({ id: 'asked', status: 'completed', startTime: start, lastRequestAt: lastSeen })
+    const silent = listed({ id: 'silent', status: 'failed', startTime: start })
 
     syncList(t, [asked, silent], LIMITS, T0)
 
     expect(agentOf(t, 'asked').state).toBe('completed')
-    expect(agentOf(t, 'asked').endedAt).toBe(T0 - 50 * MINUTE)
-    expect(agentOf(t, 'asked').lastActivityAt).toBe(T0 - 50 * MINUTE)
+    expect(agentOf(t, 'asked').endedAt).toBe(lastSeen)
+    expect(agentOf(t, 'asked').lastActivityAt).toBe(lastSeen)
     expect(agentOf(t, 'silent').state).toBe('failed')
-    expect(agentOf(t, 'silent').endedAt).toBe(T0 - HOUR)
+    expect(agentOf(t, 'silent').endedAt).toBe(start)
     expect(activeCount(t)).toBe(0)
   })
 
@@ -661,6 +695,18 @@ describe('syncList', () => {
     expect(agent.recent[0]?.failed).toBeUndefined()
   })
 
+  test('a call or an ask that opened at the very moment of the request stays open', () => {
+    const t = synced(listed())
+
+    noteCallStart(t, 'a1', bash('npm test'), T0 + 20 * SECOND)
+    noteAsk(t, 'a1', bash('npm test'), T0 + 20 * SECOND)
+    syncList(t, [listed({ lastRequestAt: T0 + 20 * SECOND })], LIMITS, T0 + 30 * SECOND)
+
+    expect(agentOf(t).running).toHaveLength(1)
+    expect(agentOf(t).asks).toHaveLength(1)
+    expect(agentOf(t).recent).toEqual([])
+  })
+
   test('an agent that left the list is over, in the state its last turn gave', () => {
     const t = synced(
       listed({ id: 'answered' }),
@@ -694,6 +740,16 @@ describe('syncList', () => {
 
     expect(t.agents.size).toBe(5)
     expect(t.swarmEndedAt).toBe(T0 + 2 * MINUTE)
+  })
+
+  test('an agent that had ended before it left the list keeps its state and the time it ended', () => {
+    const t = synced(listed())
+
+    syncList(t, [listed({ status: 'failed' })], LIMITS, T0 + MINUTE)
+    syncList(t, [], LIMITS, T0 + 2 * MINUTE)
+
+    expect(agentOf(t).state).toBe('failed')
+    expect(agentOf(t).endedAt).toBe(T0 + MINUTE)
   })
 
   test('an agent the list never showed is not touched', () => {
@@ -789,7 +845,9 @@ describe('noteTurnEnd', () => {
     expect(agentOf(t).answer).toHaveLength(4000)
 
     // The 4000th character is the first half of an emoji, which goes whole.
-    noteTurnEnd(t, 'a1', { answer: `${'x'.repeat(3999)}\u{1F600} and more`, reason: 'answer' }, T0 + 2 * MINUTE)
+    const answer = `${'x'.repeat(3999)}\u{1F600} and more`
+
+    noteTurnEnd(t, 'a1', { answer, reason: 'answer' }, T0 + 2 * MINUTE)
 
     expect(agentOf(t).answer).toBe('x'.repeat(3999))
   })
@@ -864,8 +922,9 @@ describe('swarms', () => {
   test('agents the list shows together after the idle limit share the one new swarm', () => {
     const t = afterOneSwarm()
     const later = T0 + 2 * HOUR
+    const both = [listed({ id: 'b1', startTime: later }), listed({ id: 'b2', startTime: later + 1 })]
 
-    syncList(t, [listed({ id: 'b1', startTime: later }), listed({ id: 'b2', startTime: later + 1 })], LIMITS, later + 5)
+    syncList(t, both, LIMITS, later + 5)
 
     expect(t.swarm).toBe(2)
     expect(ids(swarmAgents(t))).toEqual(['b1', 'b2'])
@@ -918,10 +977,25 @@ describe('swarms', () => {
     expect(ids(swarmAgents(t))).toEqual(['b1'])
   })
 
+  test('an agent of an earlier swarm that is active again does not keep the current swarm on', () => {
+    const t = afterOneSwarm()
+
+    noteSpawn(t, spawn({ agentId: 'b1' }), LIMITS, T0 + 2 * HOUR)
+    noteCallStart(t, 'a1', bash('npm test'), T0 + 2 * HOUR + SECOND)
+    noteTurnEnd(t, 'b1', DONE, T0 + 2 * HOUR + MINUTE)
+
+    expect(agentOf(t, 'a1').state).toBe('running')
+    expect(t.swarm).toBe(2)
+    expect(t.swarmEndedAt).toBe(T0 + 2 * HOUR + MINUTE)
+  })
+
   test('swarmAgents lists the current swarm in the order its agents started', () => {
     const t = createTracker()
 
-    syncList(t, [listed({ id: 'second', startTime: T0 + 300 }), listed({ id: 'first', startTime: T0 + 100 })], LIMITS, T0 + 400)
+    const second = listed({ id: 'second', startTime: T0 + 300 })
+    const first = listed({ id: 'first', startTime: T0 + 100 })
+
+    syncList(t, [second, first], LIMITS, T0 + 400)
     noteSpawn(t, spawn({ agentId: 'third' }), LIMITS, T0 + 500)
 
     expect(ids(swarmAgents(t))).toEqual(['first', 'second', 'third'])
@@ -929,14 +1003,18 @@ describe('swarms', () => {
 })
 
 describe('forgetting earlier swarms', () => {
-  /** `count` agents, `old-0` to the last, that start at `at` and end a minute later, a millisecond apart. */
+  /**
+   * `count` agents, `old-0` first, that start together at `at` and end a
+   * minute later, a millisecond apart and the last one first: the order they
+   * ended in is not the order they are kept in.
+   */
   function runAndEnd(t: Tracker, count: number, at: number): void {
     for (let i = 0; i < count; i += 1) {
       noteSpawn(t, spawn({ agentId: `old-${i}` }), LIMITS, at)
     }
 
-    for (let i = 0; i < count; i += 1) {
-      noteTurnEnd(t, `old-${i}`, DONE, at + MINUTE + i)
+    for (let i = count - 1; i >= 0; i -= 1) {
+      noteTurnEnd(t, `old-${i}`, DONE, at + MINUTE + (count - 1 - i))
     }
   }
 
@@ -953,11 +1031,12 @@ describe('forgetting earlier swarms', () => {
 
     syncList(t, [], LIMITS, T0 + 2 * HOUR + 5 * SECOND)
 
+    // The 110 that ended first are gone: old-379 down to old-270.
     expect(t.agents.size).toBe(300)
-    expect(t.agents.has('old-0')).toBe(false)
-    expect(t.agents.has('old-109')).toBe(false)
-    expect(t.agents.has('old-110')).toBe(true)
-    expect(t.agents.has('old-379')).toBe(true)
+    expect(t.agents.has('old-379')).toBe(false)
+    expect(t.agents.has('old-270')).toBe(false)
+    expect(t.agents.has('old-269')).toBe(true)
+    expect(t.agents.has('old-0')).toBe(true)
     expect(swarmAgents(t)).toHaveLength(30)
     expect(activeCount(t)).toBe(30)
   })
@@ -974,7 +1053,7 @@ describe('forgetting earlier swarms', () => {
 
   test('an agent of an earlier swarm stays while it is active or the list still shows it', () => {
     const t = synced(listed({ id: 'listed-1' }), listed({ id: 'listed-2' }))
-    const stillListed = [listed({ id: 'listed-1', status: 'completed' }), listed({ id: 'listed-2', status: 'completed' })]
+    const stillListed = ['listed-1', 'listed-2'].map(id => listed({ id, status: 'completed' }))
 
     // The listed two end before all the others, so they would be the first to go.
     syncList(t, stillListed, LIMITS, T0 + 30 * SECOND)
@@ -984,20 +1063,21 @@ describe('forgetting earlier swarms', () => {
 
     noteSpawn(t, spawn({ agentId: 'new' }), LIMITS, T0 + 3 * HOUR)
     // The first of the others to end comes back to life.
-    noteCallStart(t, 'old-0', bash('npm test'), T0 + 3 * HOUR + SECOND)
+    noteCallStart(t, 'old-403', bash('npm test'), T0 + 3 * HOUR + SECOND)
 
     expect(t.swarm).toBe(2)
     expect(t.agents.size).toBe(407)
 
     syncList(t, stillListed, LIMITS, T0 + 3 * HOUR + 5 * SECOND)
 
+    // The 107 that go are the next to have ended: old-402 down to old-296.
     expect(t.agents.size).toBe(300)
     expect(agentOf(t, 'listed-1').swarm).toBe(1)
     expect(agentOf(t, 'listed-2').swarm).toBe(1)
-    expect(agentOf(t, 'old-0').state).toBe('running')
-    expect(t.agents.has('old-1')).toBe(false)
-    expect(t.agents.has('old-107')).toBe(false)
-    expect(t.agents.has('old-108')).toBe(true)
+    expect(agentOf(t, 'old-403').state).toBe('running')
+    expect(t.agents.has('old-402')).toBe(false)
+    expect(t.agents.has('old-296')).toBe(false)
+    expect(t.agents.has('old-295')).toBe(true)
     expect(ids(swarmAgents(t))).toEqual(['new'])
   })
 })
@@ -1026,14 +1106,15 @@ describe('describeCall', () => {
   })
 
   test('the same input spells the same sig, whatever the order of its keys', () => {
-    const one = describeCall(call('c1', 'Grep', { pattern: 'TODO', path: 'src', '-n': true }), '/repo', T0)
-    const other = describeCall(call('c2', 'Grep', { '-n': true, path: 'src', pattern: 'TODO' }), '/repo', T0 + MINUTE)
+    const one = call('c1', 'Grep', { pattern: 'TODO', path: 'src', '-n': true })
+    const other = call('c2', 'Grep', { '-n': true, path: 'src', pattern: 'TODO' })
 
-    expect(one.sig).toBe(other.sig)
+    expect(describeCall(one, '/repo', T0).sig).toBe(describeCall(other, '/repo', T0 + MINUTE).sig)
   })
 
   test('another input or another tool spells another sig', () => {
-    const sig = (tool: string, pattern: string): string => describeCall(call('c1', tool, { pattern }), '/repo', T0).sig
+    const sig = (tool: string, pattern: string): string =>
+      describeCall(call('c1', tool, { pattern }), '/repo', T0).sig
 
     expect(sig('Grep', 'TODO')).not.toBe(sig('Grep', 'FIXME'))
     expect(sig('Grep', 'TODO')).not.toBe(sig('Glob', 'TODO'))
@@ -1051,6 +1132,16 @@ describe('describeCall', () => {
     expect(one).toHaveLength(209)
     expect(one).toBe(same)
     expect(one).not.toBe(other)
+  })
+
+  test('a sig of 300 characters is kept whole, and one more character gets it cut', () => {
+    const whole = `Bash {"command":"${'x'.repeat(281)}"}`
+    const cut = describeCall(bash('x'.repeat(282)), '/repo', T0).sig
+
+    expect(whole).toHaveLength(300)
+    expect(describeCall(bash('x'.repeat(281)), '/repo', T0).sig).toBe(whole)
+    expect(cut).toHaveLength(209)
+    expect(cut.slice(0, 201)).toBe(`${whole.slice(0, 200)}#`)
   })
 
   test('the Bash summary is the command on one line, cut when it is long', () => {
@@ -1110,11 +1201,20 @@ describe('describeCall', () => {
     expect(edits('NotebookEdit', { notebook_path: 'lab/run.ipynb' })).toBe('/repo/lab/run.ipynb')
   })
 
+  test('a relative path stays relative while the folder is not known', () => {
+    for (const cwd of [undefined, '']) {
+      const described = describeCall(edit('./src/a.ts'), cwd, T0)
+
+      expect(described.edits).toBe('src/a.ts')
+      expect(described.summary).toBe('edit src/a.ts')
+    }
+  })
+
   test('edits is absent for Bash and Read, and for an edit that names no file', () => {
     const keys = (tool: string, input: Record<string, unknown>): string[] =>
       Object.keys(describeCall(call('c1', tool, input), '/repo', T0))
 
-    expect(keys('Bash', { command: 'sed -i s/a/b/ src/a.ts', file_path: '/repo/src/a.ts' })).not.toContain('edits')
+    expect(keys('Bash', { command: 'sed -i s/a/b/ a.ts', file_path: '/repo/a.ts' })).not.toContain('edits')
     expect(keys('Read', { file_path: '/repo/src/a.ts' })).not.toContain('edits')
     expect(keys('Edit', { file_path: '' })).not.toContain('edits')
     expect(keys('Write', { file_path: 12 })).not.toContain('edits')
@@ -1136,24 +1236,23 @@ describe('describeCall', () => {
 })
 
 describe('describeAsk', () => {
+  /** What an agent working in /repo is said to be asking. */
+  function ask(tool: string, input: Record<string, unknown>): string {
+    return describeAsk(tool, input, '/repo')
+  }
+
   test('says what a tool wants to do', () => {
-    expect(describeAsk('Bash', { command: 'git push origin main' }, '/repo')).toBe('wants to run git push origin main')
-    expect(describeAsk('Edit', { file_path: '/repo/src/a.ts' }, '/repo')).toBe('wants to edit src/a.ts')
-    expect(describeAsk('NotebookEdit', { notebook_path: 'lab/run.ipynb' }, '/repo')).toBe('wants to edit lab/run.ipynb')
-    expect(describeAsk('Write', { file_path: 'docs/plan.md' }, '/repo')).toBe('wants to write docs/plan.md')
-    expect(describeAsk('Read', { file_path: '/home/me/.ssh/config' }, '/repo')).toBe('wants to read .../me/.ssh/config')
-    expect(describeAsk('WebFetch', { url: 'https://example.com/docs' }, '/repo')).toBe(
-      'wants to fetch https://example.com/docs',
-    )
-    expect(describeAsk('WebSearch', { query: 'bun test timeout' }, '/repo')).toBe(
-      'wants to search the web for "bun test timeout"',
-    )
+    expect(ask('Bash', { command: 'git push origin main' })).toBe('wants to run git push origin main')
+    expect(ask('Edit', { file_path: '/repo/src/a.ts' })).toBe('wants to edit src/a.ts')
+    expect(ask('NotebookEdit', { notebook_path: 'lab/run.ipynb' })).toBe('wants to edit lab/run.ipynb')
+    expect(ask('Write', { file_path: 'docs/plan.md' })).toBe('wants to write docs/plan.md')
+    expect(ask('Read', { file_path: '/home/me/.ssh/config' })).toBe('wants to read .../me/.ssh/config')
+    expect(ask('WebFetch', { url: 'https://example.com/a' })).toBe('wants to fetch https://example.com/a')
+    expect(ask('WebSearch', { query: 'bun test' })).toBe('wants to search the web for "bun test"')
   })
 
   test('names any other tool as it is called', () => {
-    expect(describeAsk('mcp__github__create_issue', { title: 'Login fails' }, '/repo')).toBe(
-      'wants to use mcp__github__create_issue',
-    )
+    expect(ask('mcp__github__create_issue', { title: 'Bug' })).toBe('wants to use mcp__github__create_issue')
     expect(describeAsk('Skill', { skill: 'deploy' }, undefined)).toBe('wants to use Skill')
   })
 
@@ -1161,72 +1260,83 @@ describe('describeAsk', () => {
     const drop = { question: 'Drop the users table?', header: 'Schema', options: [], multiSelect: false }
     const keep = { question: 'Keep the backups?', header: 'Backups', options: [], multiSelect: false }
 
-    expect(describeAsk('AskUserQuestion', { questions: [drop] }, '/repo')).toBe('asks "Drop the users table?"')
-    expect(describeAsk('AskUserQuestion', { questions: [drop, keep, keep] }, '/repo')).toBe(
-      'asks "Drop the users table?" (+2 more)',
+    expect(ask('AskUserQuestion', { questions: [drop] })).toBe('asks "Drop the users table?"')
+    expect(ask('AskUserQuestion', { questions: [keep, drop] })).toBe('asks "Keep the backups?" (+1 more)')
+    expect(ask('AskUserQuestion', { questions: [keep, drop, drop] })).toBe(
+      'asks "Keep the backups?" (+2 more)',
     )
-    expect(describeAsk('AskUserQuestion', {}, '/repo')).toBe('asks a question')
-    expect(describeAsk('ExitPlanMode', { plan: '1. Rewrite the parser' }, '/repo')).toBe('wants its plan approved')
+    expect(ask('AskUserQuestion', {})).toBe('asks a question')
+    expect(ask('ExitPlanMode', { plan: '1. Rewrite the parser' })).toBe('wants its plan approved')
   })
 
   test('falls back to plain wording when the input is of the wrong type', () => {
-    expect(describeAsk('Bash', { command: 42 }, '/repo')).toBe('wants to use Bash')
-    expect(describeAsk('Edit', { file_path: 7 }, '/repo')).toBe('wants to use Edit')
-    expect(describeAsk('Write', { file_path: null }, '/repo')).toBe('wants to use Write')
-    expect(describeAsk('WebFetch', { url: { href: 'https://example.com' } }, '/repo')).toBe('wants to use WebFetch')
-    expect(describeAsk('WebSearch', { query: ['bun', 'test'] }, '/repo')).toBe('wants to use WebSearch')
-    expect(describeAsk('AskUserQuestion', { questions: 'Drop it?' }, '/repo')).toBe('asks a question')
-    expect(describeAsk('AskUserQuestion', { questions: [{ question: 5 }] }, '/repo')).toBe('asks a question')
+    expect(ask('Bash', { command: 42 })).toBe('wants to use Bash')
+    expect(ask('Edit', { file_path: 7 })).toBe('wants to use Edit')
+    expect(ask('Write', { file_path: null })).toBe('wants to use Write')
+    expect(ask('WebFetch', { url: { href: 'https://example.com' } })).toBe('wants to use WebFetch')
+    expect(ask('WebSearch', { query: ['bun', 'test'] })).toBe('wants to use WebSearch')
+    expect(ask('AskUserQuestion', { questions: 'Drop it?' })).toBe('asks a question')
+    expect(ask('AskUserQuestion', { questions: [{ question: 5 }] })).toBe('asks a question')
   })
 
   test('keeps what it says to one clean line of bounded length', () => {
-    const run = describeAsk('Bash', { command: `rm -rf build\n\u001b[2J${'x'.repeat(300)}` }, '/repo')
-    const ask = describeAsk('AskUserQuestion', { questions: [{ question: `Sure?\n${'y'.repeat(300)}` }] }, '/repo')
+    const long = 'x'.repeat(300)
+    const length = (said: string): number => Array.from(said).length
+    const run = ask('Bash', { command: `rm -rf build\n\u001b[2J${long}` })
+    const question = ask('AskUserQuestion', { questions: [{ question: `Sure?\n${long}` }] })
 
     expect(run).toMatch(/^wants to run rm -rf build x+\u2026$/)
-    expect(Array.from(run)).toHaveLength('wants to run '.length + 90)
-    expect(ask).not.toMatch(/[\u0000-\u001f\u007f]/)
-    expect(Array.from(ask)).toHaveLength('asks ""'.length + 90)
+    expect(length(run)).toBe('wants to run '.length + 90)
+    expect(question).toMatch(/^asks "Sure\? x+\u2026"$/)
+    expect(length(question)).toBe('asks ""'.length + 90)
+    expect(length(ask('Edit', { file_path: `/repo/${long}.ts` }))).toBe('wants to edit '.length + 90)
+    expect(length(ask('WebFetch', { url: `https://${long}` }))).toBe('wants to fetch '.length + 90)
+    expect(length(ask('WebSearch', { query: long }))).toBe('wants to search the web for ""'.length + 70)
+    expect(length(ask(`mcp__${long}`, {}))).toBe('wants to use '.length + 60)
   })
 })
 
 describe('odd input', () => {
+  /** Hands a value over in place of whatever the types promise, as a hook might be handed it. */
+  function odd<T>(value: unknown): T {
+    return value as T
+  }
+
   test('a call note with fields missing or of the wrong type is still described', () => {
-    const bare = describeCall({ id: 'c1', tool: 'Bash' } as CallNote, '/repo', T0)
-    const wrong = describeCall({ id: 7, tool: null, input: 'ls' } as unknown as CallNote, undefined, T0)
-    const none = describeCall(undefined as unknown as CallNote, undefined, T0)
+    const bare = describeCall(odd({ id: 'c1', tool: 'Bash' }), '/repo', T0)
+    const list = describeCall(odd({ id: 'c1', tool: 'Notify', input: ['hello'] }), '/repo', T0)
+    const wrong = describeCall(odd({ id: 7, tool: null, input: 'ls' }), undefined, T0)
+    const none = describeCall(odd(undefined), undefined, T0)
 
     expect(bare.summary).toBe('Bash')
+    expect(list.summary).toBe('Notify')
     expect(wrong.id).toBe('')
     expect(wrong.summary).toBe('a tool')
     expect(none.summary).toBe('a tool')
     expect(none.startedAt).toBe(T0)
-    expect(describeAsk(undefined as unknown as string, undefined as unknown as Record<string, unknown>, undefined)).toBe(
-      'wants to use a tool',
-    )
+    expect(describeAsk(odd(undefined), odd(undefined), undefined)).toBe('wants to use a tool')
   })
 
   test('events with broken notes neither throw nor leave a broken record', () => {
     const t = spawned()
-    const broken = [undefined, null, 42, 'call', {}, { id: 7 }, { id: '' }] as unknown as CallNote[]
 
-    for (const note of broken) {
-      noteCallStart(t, 'a1', note, T0 + SECOND)
-      noteAsk(t, 'a1', note, T0 + SECOND)
+    for (const note of [undefined, null, 42, 'call', {}, { id: 7 }, { id: '' }]) {
+      noteCallStart(t, 'a1', odd(note), T0 + SECOND)
+      noteAsk(t, 'a1', odd(note), T0 + SECOND)
     }
 
     expect(agentOf(t).running).toEqual([])
     expect(agentOf(t).asks).toEqual([])
 
     // An id is enough to follow a call, whatever else is missing.
-    noteCallStart(t, 'a1', { id: 'c1' } as CallNote, T0 + 2 * SECOND)
-    noteAsk(t, 'a1', { id: 'c1', tool: 9, input: [] } as unknown as CallNote, T0 + 2 * SECOND)
+    noteCallStart(t, 'a1', odd({ id: 'c1' }), T0 + 2 * SECOND)
+    noteAsk(t, 'a1', odd({ id: 'c1', tool: 9, input: [] }), T0 + 2 * SECOND)
 
     expect(agentOf(t).running[0]?.summary).toBe('a tool')
     expect(agentOf(t).asks[0]?.what).toBe('wants to use a tool')
 
-    noteCallAllowed(t, 'a1', undefined as unknown as string, T0 + 3 * SECOND)
-    noteCallEnd(t, 'a1', 'c1', 'yes' as unknown as boolean, T0 + 4 * SECOND)
+    noteCallAllowed(t, 'a1', odd(undefined), T0 + 3 * SECOND)
+    noteCallEnd(t, 'a1', 'c1', odd('yes'), T0 + 4 * SECOND)
 
     expect(agentOf(t).recent[0]?.failed).toBe(false)
     expect(agentOf(t).asks).toEqual([])
@@ -1236,12 +1346,12 @@ describe('odd input', () => {
   test('a broken turn end still ends the turn', () => {
     const t = spawned()
 
-    noteTurnEnd(t, 'a1', undefined as unknown as TurnEndNote, T0 + MINUTE)
+    noteTurnEnd(t, 'a1', odd(undefined), T0 + MINUTE)
 
     expect(agentOf(t).state).toBe('completed')
     expect(agentOf(t).endedAt).toBe(T0 + MINUTE)
 
-    noteTurnEnd(t, 'a1', { answer: 12, reason: 'timeout' } as unknown as TurnEndNote, T0 + 2 * MINUTE)
+    noteTurnEnd(t, 'a1', odd({ answer: 12, reason: 'timeout' }), T0 + 2 * MINUTE)
 
     expect(agentOf(t).state).toBe('completed')
     expect(Object.keys(agentOf(t))).not.toContain('answer')
@@ -1250,14 +1360,12 @@ describe('odd input', () => {
 
   test('a spawn or a list entry that names no agent creates nothing', () => {
     const t = createTracker()
-    const spawns = [undefined, null, 'a1', {}, { agentId: 7 }, { agentId: '' }] as unknown as SpawnNote[]
-    const entries = [undefined, null, 'a1', {}, { id: 7 }, { id: '' }] as unknown as Listed[]
 
-    for (const note of spawns) {
-      noteSpawn(t, note, LIMITS, T0)
+    for (const note of [undefined, null, 'a1', {}, { agentId: 7 }, { agentId: '' }]) {
+      noteSpawn(t, odd(note), LIMITS, T0)
     }
 
-    syncList(t, entries, LIMITS, T0)
+    syncList(t, odd([undefined, null, 'a1', {}, { id: 7 }, { id: '' }]), LIMITS, T0)
 
     expect(t.agents.size).toBe(0)
     expect(t.swarmEndedAt).toBeNull()
@@ -1282,19 +1390,70 @@ describe('odd input', () => {
       swarm: 1,
     }
 
-    syncList(t, [{ id: 'a1', status: 'paused', startTime: 'soon', tokenCount: null, label: 4 }] as unknown as Listed[], LIMITS, T0)
+    const first = { id: 'a1', status: 'paused', startTime: 'soon', tokenCount: null, label: 4 }
+    const second = { id: 'a1', status: 7, tokenCount: 'many', lastRequestAt: 'now' }
+
+    syncList(t, odd([first]), LIMITS, T0)
 
     expect(agentOf(t)).toEqual(sound)
 
-    syncList(t, [{ id: 'a1', status: 7, tokenCount: 'many', lastRequestAt: 'now' }] as unknown as Listed[], LIMITS, T0 + MINUTE)
+    syncList(t, odd([second]), LIMITS, T0 + MINUTE)
 
     expect(agentOf(t)).toEqual(sound)
+  })
+
+  test('an input that cannot be spelled is taken as one of a kind', () => {
+    const one = describeCall(call('c1', 'Count', { upTo: BigInt(10) }), '/repo', T0)
+    const two = describeCall(call('c2', 'Count', { upTo: BigInt(10) }), '/repo', T0)
+
+    expect(one.summary).toBe('Count')
+    expect(one.sig).not.toBe(two.sig)
+  })
+
+  test('no function throws, whatever it is handed in whatever place', () => {
+    const t = spawned()
+    const junk = [undefined, null, 0, NaN, '', 'junk', true, [], {}, BigInt(1), Symbol('junk'), () => 'junk']
+
+    for (const a of junk) {
+      for (const b of junk) {
+        noteSpawn(t, odd(a), LIMITS, T0)
+        noteSpawn(t, odd({ agentId: a, description: b, type: a, prompt: b, name: a, cwd: b }), LIMITS, T0)
+        noteCallStart(t, odd(a), odd(b), T0)
+        noteCallStart(t, 'a1', odd({ id: a, tool: b, input: a }), T0)
+        noteCallStart(t, 'a1', odd({ id: 'junk', tool: a, input: b }), T0)
+        noteAsk(t, odd(a), odd(b), T0)
+        noteAsk(t, 'a1', odd({ id: 'junk', tool: a, input: { command: b, file_path: a } }), T0)
+        noteCallAllowed(t, odd(a), odd(b), T0)
+        noteCallAllowed(t, 'a1', odd(a), T0)
+        noteCallEnd(t, odd(a), odd(b), odd(a), T0)
+        noteCallEnd(t, 'a1', 'junk', odd(b), T0)
+        noteTurnEnd(t, odd(a), odd(b), T0)
+        noteTurnEnd(t, 'a1', odd({ answer: a, reason: b }), T0)
+        syncList(t, odd(a), LIMITS, T0)
+        syncList(t, odd([a, { id: a }, { id: 'l1', status: a, startTime: b, tokenCount: a }]), LIMITS, T0)
+        syncList(t, odd([{ id: 'l1', label: a, lastRequestAt: b, cwd: a, name: b }]), LIMITS, T0)
+        describeCall(odd({ id: a, tool: b, input: a }), odd(b), T0)
+        describeCall(odd({ id: 'junk', tool: 'Edit', input: { file_path: a, command: b } }), odd(a), T0)
+        describeAsk(odd(a), odd(b), odd(a))
+        describeAsk('AskUserQuestion', odd({ questions: [{ question: a }, b] }), odd(b))
+      }
+    }
+
+    // The only agents are the ones something named, and each record is still sound.
+    expect(ids([...t.agents.values()]).sort()).toEqual(['a1', 'junk', 'l1'])
+
+    for (const agent of t.agents.values()) {
+      expect(['running', 'completed']).toContain(agent.state)
+      expect(Number.isFinite(agent.startedAt + agent.lastActivityAt + agent.tokenCount)).toBe(true)
+      expect(typeof agent.description).toBe('string')
+      expect(agent.recent.length <= 60).toBe(true)
+    }
   })
 
   test('a list that could not be read ends nobody', () => {
     const t = synced(listed())
 
-    syncList(t, undefined as unknown as Listed[], LIMITS, T0 + MINUTE)
+    syncList(t, odd(undefined), LIMITS, T0 + MINUTE)
 
     expect(agentOf(t).state).toBe('running')
     expect(t.swarmEndedAt).toBeNull()

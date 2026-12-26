@@ -1,8 +1,8 @@
-// The swarm in memory: one record per subagent, kept true from the session's
-// events and from the engine's agent list. No `$`, no clock: the time always
-// arrives as `now`. Every function changes the tracker in place, and none may
-// throw whatever it is given: they run on the session's hot path, where a
-// throw is a skipped hook.
+// The swarm in memory: one record per subagent, kept up to date from the
+// session's events and from the engine's agent list. No `$`, no clock: the
+// time always arrives as `now`. The functions change the tracker in place and
+// run on the session's hot path, where a throw is a skipped hook. So none of
+// them throws on odd input: an unknown id, a missing or wrongly typed field.
 
 import type {
   Agent,
@@ -75,6 +75,7 @@ export function createTracker(): Tracker {
 // it, so that nothing below can throw or keep a broken value.
 // ---------------------------------------------------------------------------
 
+/** True for a plain object: not null, and not a list. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -163,6 +164,7 @@ function summarize(tool: string, input: Record<string, unknown>, cwd: string | u
   return clean(said === '' ? toolName(tool) : said, 100)
 }
 
+/** What a call does in a few words, or '' when its input does not say. */
 function sayCall(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
   switch (tool) {
     case 'Bash':
@@ -185,6 +187,7 @@ function sayCall(tool: string, input: Record<string, unknown>, cwd: string | und
   }
 }
 
+/** What a call asks the person for, or '' when its input does not say. */
 function sayAsk(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
   switch (tool) {
     case 'AskUserQuestion':
@@ -262,7 +265,7 @@ function fileAction(tool: string, input: Record<string, unknown>, cwd: string | 
 
 /**
  * The first argument of a tool that reads as words, which is nearly always
- * the one that says what the call is about.
+ * the one that says what the call is about. A bare id is passed over.
  */
 function firstWords(input: Record<string, unknown>): string {
   for (const value of Object.values(input)) {
@@ -351,7 +354,14 @@ export function noteCallAllowed(t: Tracker, agentId: string, callId: string, now
     return
   }
 
-  closeAsk(agent, callId)
+  // A question or a plan put to the person is the call itself, so it stays
+  // open until the call ends, whichever order the engine reports things in.
+  const isQuestion = agent.running.some(call => call.id === callId && ASKERS.has(call.tool))
+
+  if (!isQuestion) {
+    closeAsk(agent, callId)
+  }
+
   agent.lastActivityAt = now
 }
 
@@ -480,6 +490,7 @@ function addListed(t: Tracker, id: string, entry: Listed, limits: Limits, now: n
   }
 }
 
+/** Brings a known record in line with its entry in the list. */
 function updateListed(agent: Agent, entry: Listed, now: number): void {
   const wasEnded = isEnded(agent)
   const tokenCount = finite(entry.tokenCount) ?? agent.tokenCount
@@ -540,6 +551,7 @@ function takeLabel(agent: Agent, entry: Listed): void {
   }
 }
 
+/** A status the engine has a word for, or undefined for anything else. */
 function readState(value: unknown): AgentState | undefined {
   return STATES.find(state => state === value)
 }
@@ -620,12 +632,14 @@ function reopen(agent: Agent): void {
   delete agent.endReason
 }
 
+/** Opens the ask of a call, once: asked again, it is still the same ask. */
 function openAsk(agent: Agent, note: CallNote, now: number): void {
   if (!agent.asks.some(ask => ask.id === note.id)) {
     agent.asks.push({ id: note.id, what: describeAsk(note.tool, note.input, agent.cwd), since: now })
   }
 }
 
+/** Closes the ask of a call, if one is open. */
 function closeAsk(agent: Agent, callId: string): void {
   const index = agent.asks.findIndex(ask => ask.id === callId)
 
