@@ -22,9 +22,10 @@ export type BriefInput = {
   isWrittenCurrent?: boolean
 }
 
-// The most lines each section shows, so the whole brief stays near 15 lines.
+// The most lines each section shows. With the counts, three headers, the read
+// and the last row, a brief with every section full comes to 15 rows.
 const MAX_NEEDS = 3
-const MAX_PROBLEMS = 4
+const MAX_PROBLEMS = 3
 const MAX_SINCE = 3
 
 // A backstop: an ask or a piece of evidence should arrive far shorter than this.
@@ -49,7 +50,7 @@ export function buildBrief(input: BriefInput): Brief {
   const current = agents.filter(agent => agent.swarm === input.swarm)
   const needs = cap(needLines(agents, names, limits, now), MAX_NEEDS)
   const wrong = cap(problemLines(input.problems, agents, names, memo.since), MAX_PROBLEMS)
-  const since = cap(sinceLines(agents, names, memo), MAX_SINCE)
+  const since = sinceLines(agents, names, memo)
 
   return {
     hasAgents: agents.length > 0,
@@ -90,19 +91,18 @@ export function briefText(brief: Brief): string {
   return lines.join('\n')
 }
 
-/** One section as text: its header, its lines, how many more. Nothing when it is empty. */
+/** One section as text: its header, saying how many more there are, then its lines. Nothing when it is empty. */
 function sectionText(title: string, lines: readonly Line[], more: number): string[] {
   if (lines.length === 0) {
     return []
   }
 
-  const text = [`${title}:`, ...lines.map(line => `  ${line.who}: ${line.text}`)]
+  return [`${headed(title, more)}:`, ...lines.map(line => `  ${line.who}: ${line.text}`)]
+}
 
-  if (more > 0) {
-    text.push(`  +${more} more`)
-  }
-
-  return text
+/** A section's header: `Looks wrong`, or `Looks wrong +2 more` when not all of it is shown. */
+export function headed(title: string, more: number): string {
+  return more > 0 ? `${title} +${more} more` : title
 }
 
 /** The first `max` lines, and how many more there are. */
@@ -169,15 +169,32 @@ function problemLines(
 ): Line[] {
   const byId = new Map(agents.map(agent => [agent.id, agent]))
   const lines: Line[] = []
+  // The same agents clashing on several files is one line, which says how many more.
+  const clashes = new Map<string, { line: Line; text: string; files: number }>()
 
   for (const problem of problems) {
-    if (isShown(problem, byId, since)) {
-      lines.push({
-        // By name, so the same pair always reads the same way round.
-        who: problem.agentIds.map(id => nameOf(names, id)).sort().join(' + '),
-        text: `${KIND_WORDS[problem.kind]}, ${clean(problem.evidence, MAX_DETAIL)}`,
-      })
+    if (!isShown(problem, byId, since)) {
+      continue
     }
+
+    // By name, so the same pair always reads the same way round.
+    const who = problem.agentIds.map(id => nameOf(names, id)).sort().join(' + ')
+    const text = `${KIND_WORDS[problem.kind]}, ${clean(problem.evidence, MAX_DETAIL)}`
+    const seen = problem.kind === 'clashing' ? clashes.get(who) : undefined
+
+    if (seen !== undefined) {
+      seen.files += 1
+      seen.line.text = `${seen.text} and ${plural(seen.files - 1, 'more file', 'more files')}`
+      continue
+    }
+
+    const line = { who, text }
+
+    if (problem.kind === 'clashing') {
+      clashes.set(who, { line, text, files: 1 })
+    }
+
+    lines.push(line)
   }
 
   return lines
@@ -203,12 +220,17 @@ function isShown(problem: Problem, byId: ReadonlyMap<string, Agent>, since: numb
  * What finished since the person last looked: first the model's findings,
  * which may speak for several agents at once, then each agent no finding covers.
  */
-function sinceLines(agents: readonly Agent[], names: Names, memo: Memo): Line[] {
+function sinceLines(
+  agents: readonly Agent[],
+  names: Names,
+  memo: Memo,
+): { shown: Line[]; more: number } {
   const finished = agents
     .filter(agent => agent.state === 'completed' && endedSince(agent, memo.since))
     .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0))
   const uncovered = new Set(finished.map(agent => agent.id))
-  const lines: Line[] = []
+  const shown: Line[] = []
+  let total = 0
 
   for (const finding of memo.written?.findings ?? []) {
     const text = clean(finding.text, 140)
@@ -229,19 +251,30 @@ function sinceLines(agents: readonly Agent[], names: Names, memo: Memo): Line[] 
     }
 
     if (who.length > 0) {
-      lines.push({ who: who.join(' + '), text })
+      total += 1
+
+      if (shown.length < MAX_SINCE) {
+        shown.push({ who: who.join(' + '), text })
+      }
     }
   }
 
   for (const agent of finished) {
-    if (uncovered.has(agent.id)) {
+    if (!uncovered.has(agent.id)) {
+      continue
+    }
+
+    total += 1
+
+    // Only a line that will be drawn is made: an answer is long, and there may be hundreds.
+    if (shown.length < MAX_SINCE) {
       const said = firstLine(agent.answer, 100)
 
-      lines.push({ who: nameOf(names, agent.id), text: said === '' ? 'finished' : said })
+      shown.push({ who: nameOf(names, agent.id), text: said === '' ? 'finished' : said })
     }
   }
 
-  return lines
+  return { shown, more: total - shown.length }
 }
 
 /** The model's one-line read, or null when it wrote none. */

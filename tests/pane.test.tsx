@@ -125,24 +125,21 @@ for (const surface of SURFACES) {
       // A line is one Text with the name as a bold Text inside it, so each name shows twice.
       expect(texts.map(text => text.text)).toEqual([
         '24 agents: 15 done, 7 working, 2 need you',
-        'NEEDS YOU',
+        'NEEDS YOU +3 more',
         'dep-scan: wants to run git push (2m)',
         'dep-scan',
         'migrator: asks "Drop the old table?" (<1m)',
         'migrator',
-        '+3 more',
-        'LOOKS WRONG',
+        'LOOKS WRONG +1 more',
         'api-tests: stalled, quiet for 7m with no tool running',
         'api-tests',
         'lint-fix + formatter: clashing, both edited src/app.ts',
         'lint-fix + formatter',
-        '+1 more',
-        'SINCE YOU LAST LOOKED (8M AGO)',
+        'SINCE YOU LAST LOOKED (8M AGO) +4 more',
         'auth-audit + session-audit: Both found the token check is skipped.',
         'auth-audit + session-audit',
         'docs: Rewrote the install guide.',
         'docs',
-        '+4 more',
         'Off track: two agents wait on you and one has stalled.',
         'Written part is 3m old (last call failed: overloaded 529)',
         'brief: 3 calls, 4.1k in / 950 out tokens',
@@ -166,7 +163,6 @@ for (const surface of SURFACES) {
       expect(await propsOf('SINCE YOU LAST LOOKED')).toMatchObject({ weight: 'bold' })
       expect(await propsOf(/^api-tests$/)).toMatchObject({ weight: 'bold' })
       expect(await propsOf(/^api-tests: /)).toMatchObject({ maxLines: 2 })
-      expect(await propsOf('+3 more')).toMatchObject({ dimColor: true })
       expect(await propsOf('Written part is')).toMatchObject({ dimColor: true, color: 'warning' })
       // Small text at the bottom: dim, and a size step down where a surface has sizes.
       expect(await propsOf('brief: 3 calls')).toMatchObject({ dimColor: true, size: 'footnote' })
@@ -196,15 +192,25 @@ for (const surface of SURFACES) {
       await ui.unmount()
     })
 
-    test('a full brief stays within about fifteen rows', async ($, on) => {
-      stored(on, SAMPLE)
+    test('a brief with every section full and overflowing is fifteen rows, sixteen after a failed call', async ($, on) => {
+      const line = (who: string) => ({ who, text: 'something short' })
+      const FULL: Brief = {
+        ...SAMPLE,
+        needs: [line('a'), line('b'), line('c')],
+        problems: [line('d'), line('e'), line('f')],
+        since: [line('g'), line('h'), line('i')],
+        stale: null,
+      }
+
+      stored(on, FULL)
 
       const ui = await $.ui.mount({ ...PANE, surface })
-      // One row each: the counts, three headers, the lines and their "+N more",
-      // the read, the stale note and the last row with the button.
-      const rows = (await ui.findAll({ type: 'Text' })).filter(text => !/^[a-z-]+( \+ [a-z-]+)?$/.test(text.text))
+      // A line is one Text with the name as a Text inside it: the inner ones are not rows.
+      const texts = (await ui.findAll({ type: 'Text' })).filter(text => !/^[a-i]$/.test(text.text))
 
-      expect(rows.length).toBeLessThan(17)
+      // The counts, three headers, nine lines, the read: fourteen. The last row holds the
+      // footer beside the button, which makes fifteen.
+      expect(texts).toHaveLength(15)
       await ui.unmount()
     })
   })

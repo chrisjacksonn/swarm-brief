@@ -271,12 +271,11 @@ describe('splitAsk', () => {
     })
   })
 
-  test('the longest full name wins over a shorter one', () => {
+  test('a line that two full names could both start is not guessed at', () => {
+    // "api" told "docs are missing", or "api docs" told "are missing"? Nothing is sent.
     expect(splitAsk('api docs are missing', named('api', 'api docs'))).toEqual({
-      kind: 'one',
-      id: 'id-2',
-      name: 'api docs',
-      rest: 'are missing',
+      kind: 'many',
+      names: ['api docs', 'api'],
     })
   })
 
@@ -304,13 +303,41 @@ describe('splitAsk', () => {
     })
   })
 
-  test('a part of a name is enough when nothing starts with it', () => {
-    expect(splitAsk('writer please stop', writers)).toEqual({
+  test('a word from the middle of a name is not enough to send to it', () => {
+    expect(splitAsk('writer please stop', writers)).toEqual({ kind: 'none' })
+  })
+
+  test('an ordinary sentence never finds an agent by the letters inside its name', () => {
+    const agents = named('dep-scan', 'api-docs')
+
+    // "can" is inside "dep-scan", "do" inside "api-docs", and "a" starts one of them.
+    expect(splitAsk('can you all stop?', agents)).toEqual({ kind: 'none' })
+    expect(splitAsk('do they need more time', agents)).toEqual({ kind: 'none' })
+    expect(splitAsk('a quick status please', agents)).toEqual({ kind: 'none' })
+    expect(splitAsk('ap status please', agents)).toEqual({ kind: 'none' })
+  })
+
+  test('agents that share a name are never picked between: the bare name means all of them', () => {
+    const agents = named('api-docs', 'api-docs #2', 'lint')
+
+    expect(splitAsk('api-docs how far along are you?', agents)).toEqual({
+      kind: 'many',
+      names: ['api-docs #1', 'api-docs #2'],
+    })
+    expect(splitAsk('api-docs #2 how far along are you?', agents)).toEqual({
+      kind: 'one',
+      id: 'id-2',
+      name: 'api-docs #2',
+      rest: 'how far along are you?',
+    })
+    expect(splitAsk('api-docs #1 which version?', agents)).toEqual({
       kind: 'one',
       id: 'id-1',
-      name: 'api docs writer',
-      rest: 'please stop',
+      name: 'api-docs',
+      rest: 'which version?',
     })
+    // With no copies there is no "#1".
+    expect(splitAsk('lint #1 stop', agents)).toEqual({ kind: 'one', id: 'id-3', name: 'lint', rest: '#1 stop' })
   })
 
   test('a name that starts with the first word wins over one that holds more of the words', () => {
@@ -322,13 +349,8 @@ describe('splitAsk', () => {
     })
   })
 
-  test('a shorter full name takes the next word as its message', () => {
-    expect(splitAsk('api docs', named('api', 'api docs'))).toEqual({
-      kind: 'one',
-      id: 'id-1',
-      name: 'api',
-      rest: 'docs',
-    })
+  test('two full names that fit the same words name both', () => {
+    expect(splitAsk('api docs', named('api', 'api docs'))).toEqual({ kind: 'many', names: ['api docs', 'api'] })
   })
 
   test('a first word that several names share names them all', () => {
@@ -347,7 +369,9 @@ describe('splitAsk', () => {
       name: 'api docs writer',
       rest: 'please stop',
     })
-    expect(splitAsk("'api docs'   are you done?", writers)).toEqual({
+    // In quotes it is the full name or nothing.
+    expect(splitAsk("'api docs'   are you done?", writers)).toEqual({ kind: 'none' })
+    expect(splitAsk("'API Docs Writer'   are you done?", writers)).toEqual({
       kind: 'one',
       id: 'id-1',
       name: 'api docs writer',
@@ -365,7 +389,7 @@ describe('splitAsk', () => {
   })
 
   test('a name in quotes that fits several agents, or none, is not guessed at', () => {
-    expect(splitAsk('"api" stop', pair)).toEqual({ kind: 'many', names: ['api-docs', 'api-tests'] })
+    expect(splitAsk('"api" stop', pair)).toEqual({ kind: 'none' })
     expect(splitAsk('"database" stop', pair)).toEqual({ kind: 'none' })
   })
 
@@ -390,8 +414,10 @@ describe('splitAsk', () => {
     })
   })
 
-  test('one word that several names share, with no message, finds nobody', () => {
-    expect(splitAsk('api', pair)).toEqual({ kind: 'none' })
+  test('one word that several names share, with no message, names them so the person can choose', () => {
+    expect(splitAsk('api', pair)).toEqual({ kind: 'many', names: ['api-docs', 'api-tests'] })
+    // Too short to stand for anyone.
+    expect(splitAsk('ap', pair)).toEqual({ kind: 'none' })
   })
 
   test('the message keeps its words in order and as they were typed', () => {

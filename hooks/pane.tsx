@@ -4,6 +4,8 @@ import type { ElementTable, RenderElement } from 'claude-code'
 
 import type { Brief, Line } from '../types'
 
+import { headed } from './brief'
+
 /** The elements the pane draws with: the table of every surface has these three. */
 export type PaneElements = Pick<ElementTable, 'Box' | 'Text' | 'Button'>
 
@@ -27,24 +29,27 @@ export function drawPane(
     )
   }
 
+  // A header says how many more there are than its section shows, which saves a row each.
   const needsTitle = (
     <Text weight="bold" color="warning">
-      NEEDS YOU
+      {headed('NEEDS YOU', brief.moreNeeds)}
     </Text>
   )
   const problemsTitle = (
     <Text weight="bold" color="error">
-      LOOKS WRONG
+      {headed('LOOKS WRONG', brief.moreProblems)}
     </Text>
   )
-  const sinceTitle = <Text weight="bold">{brief.sinceTitle.toUpperCase()}</Text>
+  const sinceTitle = (
+    <Text weight="bold">{headed(brief.sinceTitle.toUpperCase(), brief.moreSince)}</Text>
+  )
 
   return (
     <Box flexDirection="column">
       <Text weight="bold">{brief.counts}</Text>
-      {section(ui, needsTitle, brief.needs, brief.moreNeeds)}
-      {section(ui, problemsTitle, brief.problems, brief.moreProblems)}
-      {section(ui, sinceTitle, brief.since, brief.moreSince)}
+      {section(ui, needsTitle, brief.needs)}
+      {section(ui, problemsTitle, brief.problems)}
+      {section(ui, sinceTitle, brief.since)}
       {brief.read !== null && <Text>{brief.read}</Text>}
       {brief.stale !== null && (
         <Text dimColor color="warning">
@@ -63,26 +68,13 @@ export function drawPane(
   )
 }
 
-/** One section: its header, a row per line, how many more. Nothing at all when it is empty. */
-function section(
-  ui: PaneElements,
-  title: RenderElement,
-  lines: readonly Line[],
-  more: number,
-): RenderElement[] {
-  const { Text } = ui
-
+/** One section: its header and a row per line. Nothing at all when it is empty. */
+function section(ui: PaneElements, title: RenderElement, lines: readonly Line[]): RenderElement[] {
   if (lines.length === 0) {
     return []
   }
 
-  const rows = [title, ...lines.map(line => row(ui, line))]
-
-  if (more > 0) {
-    rows.push(<Text dimColor>{`+${more} more`}</Text>)
-  }
-
-  return rows
+  return [title, ...lines.map(line => row(ui, line))]
 }
 
 /** One line: who in bold, then what is said. Two rows at most, so a narrow pane stays short. */

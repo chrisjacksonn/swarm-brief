@@ -73,12 +73,15 @@ export function findAgent(query: string, agents: readonly Named[]): Found {
   return { kind: 'none' }
 }
 
+// A name cut short has to be at least this long to stand for an agent in `ask`.
+const MIN_START = 3
+
 /**
- * Splits `<agent name> <message>`, where the name may hold spaces and may be
- * cut short. A name in quotes is taken as written. Otherwise the leading words
- * are tried as a full name, then as the start of one, then as a part of one,
- * most words first. The message comes back in the person's own spelling and
- * spacing.
+ * Splits `<agent name> <message>` for a message that will really be sent, so
+ * it never guesses. The leading words have to be an agent's full name, a name
+ * in quotes, or the start of exactly one agent's name (three characters at
+ * least). Whatever could mean two agents comes back as 'many', and nothing is
+ * sent. The message comes back in the person's own spelling and spacing.
  */
 export function splitAsk(rest: string, agents: readonly Named[]): Found {
   const text = rest.trim()
@@ -90,56 +93,107 @@ export function splitAsk(rest: string, agents: readonly Named[]): Found {
   const quoted = quotedName(text)
 
   if (quoted !== null) {
-    const found = findAgent(quoted.name, agents)
-
-    return found.kind === 'one' ? { ...found, rest: quoted.rest } : found
+    // In quotes: that full name and no other.
+    return choose(namedExactly(normalize(quoted.name), agents), quoted.rest)
   }
 
-  const exact = splitWords(text, agents, isSame)
-
-  if (exact !== null) {
-    return exact
-  }
-
-  // All of it is one agent's full name. Without this the name's own last
-  // word would be read as the message and sent.
-  const named = agentsFitting(normalize(text), agents, isSame)
-
-  if (named.length > 0) {
-    return pick(named, '')
-  }
-
-  const partial = splitWords(text, agents, startsWith) ?? splitWords(text, agents, contains)
-
-  if (partial !== null) {
-    return partial
-  }
-
-  // No split fits. It may still be a name with no message after it.
-  const whole = findAgent(text, agents)
-
-  return whole.kind === 'one' ? whole : { kind: 'none' }
-}
-
-/**
- * Reads the leading words as the name, most words first, always leaving at
- * least one word for the message. Null when no number of words fits anyone.
- */
-function splitWords(text: string, agents: readonly Named[], fit: Fit): Found | null {
   const words = text.split(/\s+/)
   // A name of three words cannot fit more than three typed ones, so a long
   // message is never read through word by word.
-  const most = Math.min(words.length - 1, mostWords(agents))
+  const most = Math.min(words.length, mostWords(agents) + 1)
+  const full: { agents: Named[]; rest: string }[] = []
 
   for (let count = most; count >= 1; count -= 1) {
-    const fitting = agentsFitting(normalize(words.slice(0, count).join(' ')), agents, fit)
+    const fitting = namedExactly(normalize(words.slice(0, count).join(' ')), agents)
 
     if (fitting.length > 0) {
-      return pick(fitting, dropWords(text, count))
+      full.push({ agents: fitting, rest: dropWords(text, count) })
     }
   }
 
-  return null
+  const [longest] = full
+
+  if (longest !== undefined) {
+    const fitting = [...new Set(full.flatMap(one => one.agents))]
+    const families = new Set(fitting.map(agent => family(normalize(agent.name))))
+
+    // Full names of different agents that fit at different lengths ("api" and
+    // "api docs") are two readings of one line: name both and send nothing.
+    // "scout #2" and the "scout" it is a copy of are one family, and there the
+    // longer reading is what was typed.
+    return families.size === 1 ? choose(longest.agents, longest.rest) : choose(fitting, '')
+  }
+
+  // The start of a name, most words first, always leaving a word for the message.
+  for (let count = Math.min(words.length - 1, most); count >= 1; count -= 1) {
+    const typed = normalize(words.slice(0, count).join(' '))
+    const starting = typed.length >= MIN_START ? agentsFitting(typed, agents, startsWith) : []
+
+    if (starting.length > 0) {
+      return choose(starting, dropWords(text, count))
+    }
+  }
+
+  // All of it may be the start of a name, with no message yet: nothing is
+  // sent for that, and the caller can say what is missing.
+  const typed = normalize(text)
+
+  return typed.length >= MIN_START ? choose(agentsFitting(typed, agents, startsWith), '') : { kind: 'none' }
+}
+
+/**
+ * The agents a typed full name means. Agents that share a name are shown as
+ * `scout`, `scout #2`, ...: there the bare name means all of them, so that an
+ * old finished `scout` is never picked over the live `scout #2` by accident,
+ * and `scout #1` means the first.
+ */
+function namedExactly(typed: string, agents: readonly Named[]): Named[] {
+  const same = agents.filter(agent => normalize(agent.name) === typed)
+  const numbered = agents.filter(agent => isNumberedCopy(normalize(agent.name), typed))
+
+  if (same.length > 0) {
+    return [...same, ...numbered]
+  }
+
+  // `scout #1`: the one shown without a number, when numbered copies of it exist.
+  const first = /^(.*) #1$/.exec(typed)?.[1]
+
+  if (first !== undefined) {
+    const original = agents.filter(agent => normalize(agent.name) === first)
+    const hasCopies = agents.some(agent => isNumberedCopy(normalize(agent.name), first))
+
+    return hasCopies ? original : []
+  }
+
+  return []
+}
+
+/** A shown name without the number that tells copies apart: `scout` for `scout #2`. */
+function family(name: string): string {
+  return name.replace(/ #\d+$/, '')
+}
+
+/** True for `scout #2` given `scout`. */
+function isNumberedCopy(name: string, base: string): boolean {
+  return name.startsWith(`${base} #`) && /^\d+$/.test(name.slice(base.length + 2))
+}
+
+/** One agent is the answer. Several are named back, the first of a shared name as `name #1`. */
+function choose(fitting: readonly Named[], rest: string): Found {
+  const [only] = fitting
+
+  if (only === undefined) {
+    return { kind: 'none' }
+  }
+
+  if (fitting.length === 1) {
+    return { kind: 'one', id: only.id, name: only.name, rest }
+  }
+
+  const names = fitting.map(agent => agent.name)
+  const shared = names.find(name => names.some(other => isNumberedCopy(normalize(other), normalize(name))))
+
+  return { kind: 'many', names: names.map(name => (name === shared ? `${name} #1` : name)) }
 }
 
 /** How names are compared: letter case and extra spaces do not count. */

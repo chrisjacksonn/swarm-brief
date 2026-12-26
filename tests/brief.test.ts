@@ -264,12 +264,35 @@ describe('looks wrong', () => {
       problem('stalled', ['c'], 'quiet for 7m with no tool running'),
     ]
 
-    expect(build({ agents, problems }).problems).toEqual([
+    const brief = build({ agents, problems })
+
+    expect(brief.problems).toEqual([
       { who: 'd', text: 'looping, ran npm test 5 times with the same input' },
       { who: 'a', text: 'failed, ended on an error: rate limited' },
       { who: 'b', text: 'stopped early, was stopped before it answered' },
+    ])
+    expect(brief.moreProblems).toBe(1)
+    // The fourth kind has its word too, when it is among the lines shown.
+    expect(build({ agents, problems: problems.slice(3) }).problems).toEqual([
       { who: 'c', text: 'stalled, quiet for 7m with no tool running' },
     ])
+  })
+
+  test('one pair clashing on several files is one line that says how many more', () => {
+    const agents = [named('lint-fixer'), named('type-cleanup'), named('docs')]
+    const problems = [
+      problem('clashing', ['type-cleanup', 'lint-fixer'], 'both edited src/a.ts'),
+      problem('clashing', ['type-cleanup', 'lint-fixer'], 'both edited src/b.ts'),
+      problem('clashing', ['type-cleanup', 'lint-fixer'], 'both edited src/c.ts'),
+      problem('clashing', ['docs', 'lint-fixer'], 'both edited README.md'),
+    ]
+    const brief = build({ agents, problems })
+
+    expect(brief.problems).toEqual([
+      { who: 'lint-fixer + type-cleanup', text: 'clashing, both edited src/a.ts and 2 more files' },
+      { who: 'docs + lint-fixer', text: 'clashing, both edited README.md' },
+    ])
+    expect(brief.moreProblems).toBe(0)
   })
 
   test('a failure the person has already seen is left out, a stall stays', () => {
@@ -294,14 +317,14 @@ describe('looks wrong', () => {
     ])
   })
 
-  test('at most four lines show, and the rest are counted', () => {
+  test('at most three lines show, and the rest are counted', () => {
     const names = ['stuck-0', 'stuck-1', 'stuck-2', 'stuck-3', 'stuck-4', 'stuck-5']
     const agents = names.map(name => named(name))
     const problems = names.map(name => problem('stalled', [name], 'quiet for 7m with no tool running'))
     const brief = build({ agents, problems })
 
-    expect(brief.problems.map(line => line.who)).toEqual(names.slice(0, 4))
-    expect(brief.moreProblems).toBe(2)
+    expect(brief.problems.map(line => line.who)).toEqual(names.slice(0, 3))
+    expect(brief.moreProblems).toBe(3)
   })
 
   test('a problem about an agent the tracker does not hold is skipped', () => {
@@ -582,11 +605,10 @@ describe('briefText', () => {
     expect(briefText(build({ agents, problems, memo: full }))).toBe(
       [
         '8 agents: 3 done, 1 working, 4 need you',
-        'Needs you:',
+        'Needs you +1 more:',
         '  asker-0: wants to run git push (9m)',
         '  asker-1: wants to run git push (8m)',
         '  asker-2: wants to run git push (7m)',
-        '  +1 more',
         'Looks wrong:',
         '  stuck: stalled, quiet for 7m with no tool running',
         'Since you last looked (8m ago):',
