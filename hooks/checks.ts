@@ -9,8 +9,9 @@ import type { Agent, Call, Limits, Problem, ProblemKind } from '../types'
 import { isEnded } from './agents'
 import { ago, firstLine, hash, plural, shortPath } from './text'
 
-// The order problems are listed in.
-const KIND_ORDER: readonly ProblemKind[] = ['failed', 'stopped', 'stalled', 'looping', 'clashing']
+// The order problems are listed in: what is going wrong right now comes
+// before what is already over, since only so many lines fit in the pane.
+const KIND_ORDER: readonly ProblemKind[] = ['clashing', 'looping', 'stalled', 'failed', 'stopped']
 
 // ---------------------------------------------------------------------------
 // Stalled
@@ -32,10 +33,16 @@ export function stalled(agent: Agent, limits: Limits, now: number): Problem | nu
     return null
   }
 
-  // Nothing has been seen of it since the mod met it: it may be busy where the
-  // mod cannot see (a call that started before a reload, a pane of its own),
-  // so there is no ground for calling it stalled.
-  if (agent.lastActivityAt <= (agent.metAt ?? agent.startedAt)) {
+  // Its loop runs where the mod hears nothing (a pane of its own): silence
+  // from there says nothing.
+  if (agent.isUnseen === true) {
+    return null
+  }
+
+  // Met in the middle of its run, and nothing seen of it since: it may be deep
+  // in a call that started before the mod was watching, so there is no ground
+  // for calling it stalled. An agent heard from its spawn has no `metAt`.
+  if (agent.metAt !== undefined && agent.lastActivityAt <= agent.metAt) {
     return null
   }
 
@@ -46,7 +53,9 @@ export function stalled(agent: Agent, limits: Limits, now: number): Problem | nu
     const note = agent.isWorkflow ? ' (a workflow agent: its end may go unreported)' : ''
 
     return {
-      key: `stalled:${agent.id}`,
+      // When the silence began is part of the key: a stall that ends and
+      // another one later are two problems, each announced once.
+      key: `stalled:${agent.id}:${agent.lastActivityAt}`,
       kind: 'stalled',
       agentIds: [agent.id],
       evidence: `quiet for ${ago(quiet)} with no tool running${note}`,
@@ -243,11 +252,17 @@ function clash(path: string, holders: readonly Agent[]): Problem {
 // Failed or stopped early
 // ---------------------------------------------------------------------------
 
-/** Failed or stopped early: an agent whose run is over without the work being done. */
+/**
+ * Failed or stopped early: an agent whose run is over without the work being
+ * done. The key holds when it ended, so an agent that is woken and fails a
+ * second time is a second problem.
+ */
 export function ended(agent: Agent): Problem | null {
+  const when = agent.endedAt ?? 0
+
   if (agent.state === 'failed') {
     return {
-      key: `failed:${agent.id}`,
+      key: `failed:${agent.id}:${when}`,
       kind: 'failed',
       agentIds: [agent.id],
       evidence: whyFailed(agent),
@@ -256,7 +271,7 @@ export function ended(agent: Agent): Problem | null {
 
   if (agent.state === 'killed') {
     return {
-      key: `stopped:${agent.id}`,
+      key: `stopped:${agent.id}:${when}`,
       kind: 'stopped',
       agentIds: [agent.id],
       evidence: whenStopped(agent),
@@ -290,7 +305,12 @@ function whenStopped(agent: Agent): string {
     return 'before it finished'
   }
 
-  return `after ${ago(agent.endedAt - agent.startedAt)} of work`
+  const worked = `after ${ago(agent.endedAt - agent.startedAt)} of work`
+
+  // Nobody saw it stop: it fell silent, and after a while that was taken as the end.
+  return agent.endSeenAt === undefined
+    ? worked
+    : `${worked} (not heard from for ${ago(agent.endSeenAt - agent.endedAt)}, so taken as stopped)`
 }
 
 // ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@
 
 import type { Agent, Finding, Limits, Line, Problem, Tokens, Written } from '../types'
 
-import { isEnded, openAsks } from './agents'
+import { finishedAt, openAsks } from './agents'
 import { clean, hash } from './text'
 
 // The model counts characters loosely, so it is asked for a little less than is kept.
@@ -31,24 +31,62 @@ export type Change = {
 }
 
 /** A changed agent before the cap, with what it takes to describe it. */
-type Candidate = { agent: Agent; name: string; said: string; print: string }
+type Candidate = { agent: Agent; name: string; said: string; print: string; at: number }
+
+// The start of an answer that tells one answer from another. No more than is
+// kept of an answer across a reload (past.ts), so the print survives one.
+const PRINT_ANSWER = 500
 
 /**
  * A short string that changes when what the model would be told about an agent
- * changes: how it stands, its latest message, its final answer.
+ * changes. For an agent that has finished: how it ended and what it answered,
+ * and nothing that a reload of the mod forgets. For one at work: its latest
+ * message.
  */
 export function fingerprint(agent: Agent, latest: string): string {
-  // The model is not told which active state an agent is in, so moving between them is no news.
-  const stage = isEnded(agent) ? agent.state : 'active'
+  if (finishedAt(agent) !== undefined) {
+    return hash(`${agent.state}|${(agent.answer ?? '').slice(0, PRINT_ANSWER)}`)
+  }
 
-  return hash(`${stage}|${latest}|${agent.answer ?? ''}`)
+  // The model is not told which active state an agent is in, so moving between them is no news.
+  return hash(`active|${latest}`)
 }
 
 /**
- * The agents the model has not been told about as they are now: ended ones
- * first, the newest first, at most `maxAgentsPerWrite`. `prints` holds the
- * fingerprint of each agent taken and of no other, so one the cap left out is
- * picked up by the next call.
+ * True for a finished agent the brief can still show (it finished since the
+ * person last looked) that the model has not been told of as it is now.
+ */
+function isOwed(agent: Agent, sent: Readonly<Record<string, string>>, since: number): boolean {
+  const at = finishedAt(agent)
+
+  return at !== undefined && at >= since && sent[agent.id] !== fingerprint(agent, '')
+}
+
+/**
+ * How many finished agents are still owed to the model: more ended than fit in
+ * one call, say. While agents run, any that are owed make the next call due.
+ */
+export function owedCount(input: {
+  agents: readonly Agent[]
+  sent: Readonly<Record<string, string>>
+  since: number
+  limits: Limits
+}): number {
+  // With no room in a call nothing can ever be told, so nothing is owed.
+  if (input.limits.maxAgentsPerWrite <= 0) {
+    return 0
+  }
+
+  return input.agents.filter(agent => isOwed(agent, input.sent, input.since)).length
+}
+
+/**
+ * The agents the model has not been told about as they are now, at most
+ * `maxAgentsPerWrite`: first the ones that finished since the person last
+ * looked, the newest first, then the ones at work, the most recently active
+ * first. One that finished before the person last looked is in no brief, so
+ * the model is not told of it at all. `prints` holds the fingerprint of each
+ * agent taken and of no other, so one the cap left out is still owed.
  */
 export function pickChanges(input: {
   agents: readonly Agent[]
@@ -57,24 +95,35 @@ export function pickChanges(input: {
   latest: Readonly<Record<string, string>>
   limits: Limits
   now: number
+  /** "Since you last looked". */
+  since: number
 }): { changes: Change[]; prints: Record<string, string>; skipped: number } {
   const { limits, now } = input
-  const changed: Candidate[] = []
+  const finished: Candidate[] = []
+  const atWork: Candidate[] = []
 
   for (const agent of input.agents) {
     const name = input.names.get(agent.id)
+    const at = finishedAt(agent)
+
+    // An agent with no shown name is not in the brief, so the model is not told of it.
+    if (name === undefined || (at !== undefined && at < input.since)) {
+      continue
+    }
+
     // An empty latest message means "unknown", like a missing one: the label stands in.
     const said = input.latest[agent.id] || agent.label || ''
     const print = fingerprint(agent, said)
 
-    // An agent with no shown name is not in the brief, so the model is not told of it.
-    if (name !== undefined && input.sent[agent.id] !== print) {
-      changed.push({ agent, name, said, print })
+    if (input.sent[agent.id] !== print) {
+      const list = at === undefined ? atWork : finished
+
+      list.push({ agent, name, said, print, at: at ?? agent.lastActivityAt })
     }
   }
 
-  changed.sort((a, b) => newestFirst(a.agent, b.agent))
-
+  const newestFirst = (a: Candidate, b: Candidate) => b.at - a.at || a.agent.id.localeCompare(b.agent.id)
+  const changed = [...finished.sort(newestFirst), ...atWork.sort(newestFirst)]
   const taken = changed.slice(0, Math.max(0, limits.maxAgentsPerWrite))
   const prints: Record<string, string> = {}
 
@@ -89,25 +138,9 @@ export function pickChanges(input: {
   }
 }
 
-/** Ended agents first, most recently ended first; then the others, most recently active first. */
-function newestFirst(a: Agent, b: Agent): number {
-  const aEnded = isEnded(a)
-
-  if (aEnded !== isEnded(b)) {
-    return aEnded ? -1 : 1
-  }
-
-  return lastSeenAt(b) - lastSeenAt(a) || a.id.localeCompare(b.id)
-}
-
-/** When an agent ended, or last did something while it is still at work. */
-function lastSeenAt(agent: Agent): number {
-  return isEnded(agent) ? (agent.endedAt ?? agent.lastActivityAt) : agent.lastActivityAt
-}
-
 function changeOf(one: Candidate, limits: Limits, now: number): Change {
   const { agent } = one
-  const result = isEnded(agent) ? clean(agent.answer, limits.trimResult) : ''
+  const result = finishedAt(agent) === undefined ? '' : clean(agent.answer, limits.trimResult)
   const message = clean(one.said, limits.trimMessage)
   // The last thing a finished agent said is usually its answer. A message the
   // result already starts with is not sent twice.
@@ -142,7 +175,11 @@ function statusOf(agent: Agent, limits: Limits, now: number): string {
     return 'stopped early'
   }
 
-  return openAsks(agent, limits, now).length > 0 ? 'waiting on the user' : 'working'
+  if (openAsks(agent, limits, now).length > 0) {
+    return 'waiting on the user'
+  }
+
+  return agent.state === 'idle' ? 'finished a turn, idle until it is sent more work' : 'working'
 }
 
 // ---------------------------------------------------------------------------
@@ -151,9 +188,10 @@ function statusOf(agent: Agent, limits: Limits, now: number): string {
 
 /**
  * A string that changes only when something worth a new brief happened: an
- * agent ended, an ask became old enough to count (or was answered), a problem
- * appeared or cleared. An agent that starts, calls a tool or says something
- * new leaves it as it was.
+ * agent finished (its run, or a turn after which it rests; a second time
+ * counts again), an ask became old enough to count (or was answered), a
+ * problem appeared or cleared. An agent that starts, calls a tool or says
+ * something new leaves it as it was.
  */
 export function swarmSignature(input: {
   agents: readonly Agent[]
@@ -165,8 +203,10 @@ export function swarmSignature(input: {
   const asks: string[] = []
 
   for (const agent of input.agents) {
-    if (isEnded(agent)) {
-      ended.push(`${agent.id}:${agent.state}`)
+    const at = finishedAt(agent)
+
+    if (at !== undefined) {
+      ended.push(`${agent.id}:${agent.state}:${at}`)
     }
 
     for (const ask of openAsks(agent, input.limits, input.now)) {

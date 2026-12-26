@@ -57,7 +57,11 @@ export type Call = {
   /** The call's id (tool_use_id). */
   id: string
   tool: string
-  /** The tool plus its whole input, in a stable spelling: equal means "the same call". */
+  /**
+   * The tool plus what it was asked to do, in a stable spelling: equal means
+   * "the same call". For a shell command that is the command alone, without
+   * the commentary a model writes beside it.
+   */
   sig: string
   /** A short, readable form for evidence lines: `npm test auth.spec`, `edit src/a.ts`. */
   summary: string
@@ -99,13 +103,26 @@ export type Agent = {
   state: AgentState
   startedAt: number
   /**
-   * When the mod first learned of it. An agent is only called stalled once it
-   * has been seen doing something after this: what it did before the mod met
-   * it, or does where the mod cannot see, is no ground for a verdict.
+   * When the mod first learned of it, for an agent it did not hear being
+   * spawned (one met in the engine's list, or kept across a reload). Such an
+   * agent is only called stalled once it has been seen doing something after
+   * this: what it did before the mod met it is no ground for a verdict.
    */
   metAt?: number
-  /** Set once it has ended (completed, failed or killed). */
+  /**
+   * True while its loop runs where the mod hears nothing: a teammate in a
+   * terminal pane of its own. It is counted and never judged.
+   */
+  isUnseen?: boolean
+  /** Set once it has ended (completed, failed or killed): when, as near as is known. */
   endedAt?: number
+  /**
+   * When the mod learned of the end, set only where that was well after the
+   * end itself: an agent that fell silent and was given up on.
+   */
+  endSeenAt?: number
+  /** When its latest turn was heard to end. Gone once it is seen at work again. */
+  turnEndedAt?: number
   /** The last time it did anything the mod can see. */
   lastActivityAt: number
   tokenCount: number
@@ -119,9 +136,9 @@ export type Agent = {
   edited: Record<string, number>
   /** Open asks, oldest first. */
   asks: Ask[]
-  /** Its final text, once a run of it has ended. */
+  /** The final text of its latest turn. Gone once it is seen at work again. */
   answer?: string
-  /** Why its last run ended. */
+  /** Why its latest turn ended. Gone once it is seen at work again. */
   endReason?: 'answer' | 'aborted' | 'refusal' | 'error'
   /** Which swarm it belongs to (see Tracker.swarm). */
   swarm: number
@@ -141,6 +158,8 @@ export type Listed = {
   tokenCount: number
   /** `lastRequest.at`: when its latest model request was sent. */
   lastRequestAt?: number
+  /** True when the engine runs no loop for it here (a teammate in a pane of its own). */
+  isUnseen?: boolean
 }
 
 /** What the tracker reads of one `agent.spawn` event and its answer. */
@@ -211,6 +230,8 @@ export type Written = {
   /** The one-line overall read. */
   read: string
   findings: Finding[]
+  /** The counts line as it stood then: once it differs, the read is shown with its age. */
+  counts?: string
 }
 
 export type Tokens = { calls: number; input: number; output: number }
@@ -257,10 +278,21 @@ export type Memo = {
   written: Written | null
   /**
    * What the swarm looked like when `written` was made, in the spelling of
-   * `swarmSignature`. Null before the first one, and when agents were left
-   * out of it, so that the next call is still owed.
+   * `swarmSignature`. Null before the first one.
    */
   writtenFor: string | null
+  /**
+   * What the model was last told of each agent: its `fingerprint` then, by
+   * agent id. A finished agent whose fingerprint differs is still owed to the
+   * model, and a finding about it is out of date. Absent in a memo stored
+   * before this field existed.
+   */
+  told?: Record<string, string>
+  /**
+   * The swarm whose one final brief has been made, by the moment that swarm
+   * ended (`Tracker.swarmEndedAt`). Absent before the first one.
+   */
+  finalFor?: number
   /** The last model call's failure, cleared by the next success. */
   writeError: { at: number; why: string } | null
 }
@@ -274,6 +306,8 @@ export type PastAgent = {
   state: 'completed' | 'failed' | 'killed'
   startedAt: number
   endedAt: number
+  /** Set for one that fell silent and was given up on: when the mod took it as stopped. */
+  endSeenAt?: number
   /** The start of its final text. */
   answer?: string
   endReason?: 'answer' | 'aborted' | 'refusal' | 'error'
@@ -282,14 +316,42 @@ export type PastAgent = {
 }
 
 /**
- * The agents that have ended, and where the swarm count stands. The tracker
- * lives in memory and the engine drops a finished agent from its list after a
- * while, so without this a reload of the mod would forget them.
+ * What is kept of an agent that has not ended: who it is and what only an
+ * event could tell (its open asks, its last turn's answer), since a reload
+ * hears none of the events that came before it.
+ */
+export type PastActive = {
+  id: string
+  name?: string
+  description: string
+  type: string
+  parentId?: string
+  cwd?: string
+  /** The start of its task text. */
+  prompt?: string
+  isListed: boolean
+  isWorkflow: boolean
+  startedAt: number
+  swarm: number
+  asks: Ask[]
+  turnEndedAt?: number
+  /** The start of its latest turn's final text. */
+  answer?: string
+  endReason?: 'answer' | 'aborted' | 'refusal' | 'error'
+}
+
+/**
+ * The agents that have ended, a little about the ones that have not, and
+ * where the swarm count stands. The tracker lives in memory and the engine
+ * drops a finished agent from its list after a while, so without this a
+ * reload of the mod would forget them.
  */
 export type Past = {
   swarm: number
   swarmEndedAt: number | null
   agents: PastAgent[]
+  /** Absent in a value stored before this field existed. */
+  active?: PastActive[]
   /** The swarm the pane was last opened for, so one the person closed stays closed. */
   paneOpenedFor?: number
 }

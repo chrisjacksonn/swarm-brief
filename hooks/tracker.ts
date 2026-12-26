@@ -16,7 +16,7 @@ import type {
   TurnEndNote,
 } from '../types'
 
-import { isEnded } from './agents'
+import { isActive, isEnded } from './agents'
 import { clean, hash, resolvePath, shortPath, stable } from './text'
 
 // Finished calls kept for each agent.
@@ -59,6 +59,9 @@ const STATES: readonly AgentState[] = [
   'killed',
 ]
 const REASONS: readonly TurnEndNote['reason'][] = ['answer', 'aborted', 'refusal', 'error']
+// The states in which a run is over, and the ones in which a loop rests.
+const ENDED: ReadonlySet<AgentState> = new Set(['completed', 'failed', 'killed'])
+const RESTING: ReadonlySet<AgentState> = new Set(['pending', 'waiting', 'idle'])
 
 // The fields a spawn and a list entry both describe an agent with.
 const DETAILS = ['name', 'description', 'type', 'parentId', 'cwd', 'prompt'] as const
@@ -136,15 +139,18 @@ export function describeAsk(tool: string, input: Record<string, unknown>, cwd: s
 }
 
 /**
- * The tool and its whole input in one spelling, so that equal means "the same
- * call". A long one is cut to its start plus a hash of the whole: still equal
- * for equal inputs, and bounded in memory.
+ * The tool and what it was asked to do in one spelling, so that equal means
+ * "the same call". A long one is cut to its start plus a hash of the whole:
+ * still equal for equal inputs, and bounded in memory.
  */
 function signature(tool: string, input: unknown, id: string): string {
   let spelled: string
 
   try {
-    spelled = stable(input)
+    // A shell command is its command. The description and the timeout beside
+    // it are a model's commentary, reworded at every retry: with them in, the
+    // same failing command would never count as the same call.
+    spelled = tool === 'Bash' && isRecord(input) && filled(input.command) !== undefined ? stable(input.command) : stable(input)
   } catch {
     // Nothing plain data holds fails here. An input that does is taken as one
     // of a kind, so it never counts as a repeat of another call.
@@ -300,12 +306,14 @@ export function noteSpawn(t: Tracker, spawn: SpawnNote, limits: Limits, now: num
     agent.isWorkflow = true
   }
 
-  if (isEnded(agent)) {
+  if (spawn.isResume !== true) {
+    // Heard from its first moment, so its silence can be judged from the start.
+    delete agent.metAt
+  }
+
+  if (known !== undefined && (isEnded(agent) || agent.turnEndedAt !== undefined)) {
     // Woken up again: its last ending and answer no longer stand.
-    agent.state = 'running'
-    agent.lastActivityAt = now
-    reopen(agent)
-    delete agent.answer
+    startTurn(t, agent, now)
   }
 
   settleSwarm(t, now)
@@ -319,10 +327,9 @@ export function noteCallStart(t: Tracker, agentId: string, note: CallNote, now: 
     return
   }
 
-  if (isEnded(agent)) {
-    // A call proves it is alive again. Its last answer stands until the next.
-    agent.state = 'running'
-    reopen(agent)
+  if (isEnded(agent) || agent.turnEndedAt !== undefined) {
+    // A call after a turn has ended proves it is at work on the next one.
+    startTurn(t, agent, now)
   }
 
   if (!agent.running.some(call => call.id === note.id)) {
@@ -422,6 +429,7 @@ export function noteTurnEnd(t: Tracker, agentId: string, end: TurnEndNote, now: 
     agent.endReason = reason
   }
 
+  agent.turnEndedAt = now
   agent.lastActivityAt = now
 
   // A listed agent is left to the next sync, which is the authority on its
@@ -463,7 +471,7 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
     if (known === undefined) {
       addListed(t, id, entry, limits, now)
     } else {
-      updateListed(known, entry, now)
+      updateListed(t, known, entry, now)
     }
 
     seen.add(id)
@@ -478,8 +486,10 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
         t.agents.delete(agent.id)
       } else {
         // Its last turn was heard to end: the engine has only dropped it since.
+        const endedAt = endOf(agent, now)
+
         agent.state = endState(agent.endReason)
-        closeRun(agent, now)
+        closeRun(agent, endedAt)
       }
     } else if (!agent.isListed && !isEnded(agent)) {
       giveUpOnSilent(agent, limits, now)
@@ -494,7 +504,8 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
  * An agent the list never shows (a workflow's) is only known to have ended if
  * its last turn is heard to end. One that has been silent for three times the
  * stall limit, a quarter of an hour at least, is taken as stopped when it was
- * last heard, so it does not count as working for ever.
+ * last heard, so it does not count as working for ever. That it stopped is
+ * news from now, not from back then.
  */
 function giveUpOnSilent(agent: Agent, limits: Limits, now: number): void {
   const patience = Math.max(15, 3 * limits.stallMinutes) * 60_000
@@ -502,6 +513,7 @@ function giveUpOnSilent(agent: Agent, limits: Limits, now: number): void {
   if (agent.running.length === 0 && now - agent.lastActivityAt >= patience) {
     agent.state = 'killed'
     closeRun(agent, agent.lastActivityAt)
+    agent.endSeenAt = now
   }
 }
 
@@ -516,22 +528,28 @@ function addListed(t: Tracker, id: string, entry: Listed, limits: Limits, now: n
   agent.lastActivityAt = Math.max(startedAt, finite(entry.lastRequestAt) ?? 0)
   takeDetails(agent, entry)
   takeLabel(agent, entry)
+  takeSight(agent, entry)
 
   if (isEnded(agent)) {
     // Its real end was not seen: the last thing it was seen doing stands in.
     agent.endedAt = agent.lastActivityAt
+  } else if (agent.state === 'idle') {
+    // Met between two turns: when the last one ended is not known.
+    agent.turnEndedAt = agent.lastActivityAt
   }
 }
 
 /** Brings a known record in line with its entry in the list. */
-function updateListed(agent: Agent, entry: Listed, now: number): void {
-  const wasEnded = isEnded(agent)
+function updateListed(t: Tracker, agent: Agent, entry: Listed, now: number): void {
+  const before = agent.state
+  const wasListed = agent.isListed
   const tokenCount = finite(entry.tokenCount) ?? agent.tokenCount
   const requestAt = finite(entry.lastRequestAt)
 
   agent.isListed = true
   takeDetails(agent, entry)
   takeLabel(agent, entry)
+  takeSight(agent, entry)
 
   if (tokenCount !== agent.tokenCount) {
     agent.tokenCount = tokenCount
@@ -543,16 +561,59 @@ function updateListed(agent: Agent, entry: Listed, now: number): void {
     settleBefore(agent, requestAt)
   }
 
-  agent.state = readState(entry.status) ?? agent.state
+  const endedAt = endOf(agent, now)
 
-  if (!wasEnded && isEnded(agent)) {
-    closeRun(agent, now)
+  agent.state = readState(entry.status) ?? before
+
+  if (isEnded(agent)) {
+    if (!ENDED.has(before)) {
+      closeRun(agent, endedAt)
+    }
+
+    return
   }
 
-  if (wasEnded && !isEnded(agent)) {
-    // Woken up again: its last ending and answer no longer stand.
-    reopen(agent)
-    delete agent.answer
+  if (ENDED.has(before)) {
+    // The list is the authority, and it says this run is not over.
+    delete agent.endedAt
+    delete agent.endSeenAt
+    agent.lastActivityAt = now
+  }
+
+  // It rested, or the list itself had shown it as ended, and now it runs. An
+  // agent the list had never shown is different: its turn was just heard to
+  // end and the list may lag behind, so its answer stands.
+  const wasWoken = before !== agent.state && (RESTING.has(before) || wasListed)
+  // A request sent after the turn ended can only belong to the next turn.
+  const hasAskedSince = requestAt !== undefined && agent.turnEndedAt !== undefined && requestAt > agent.turnEndedAt
+
+  if (agent.state === 'running' && (wasWoken || hasAskedSince)) {
+    // Back at work: the turn before, its answer and the quiet of the rest are
+    // over. Without this, an agent that waited ten minutes on its helpers
+    // would read as stalled at the moment it carries on.
+    startTurn(t, agent, now)
+  } else if (agent.state === 'idle' && agent.turnEndedAt === undefined && agent.running.length === 0) {
+    // Its turn was not heard to end (a teammate in a pane of its own): this
+    // look is the first to see it rest.
+    agent.turnEndedAt = now
+  }
+}
+
+/**
+ * When the run of an agent that is over now came to its end. For one that was
+ * resting that is the end of its last turn, which the brief has already told:
+ * being dismissed later is no second piece of news.
+ */
+function endOf(agent: Agent, now: number): number {
+  return agent.state === 'idle' ? (agent.turnEndedAt ?? now) : now
+}
+
+/** Whether the mod can hear an agent's loop, as the list says it. */
+function takeSight(agent: Agent, entry: Listed): void {
+  if (entry.isUnseen === true) {
+    agent.isUnseen = true
+  } else {
+    delete agent.isUnseen
   }
 }
 
@@ -610,6 +671,7 @@ function addAgent(
     type: '',
     isListed: false,
     isWorkflow: false,
+    // Dropped again by a spawn that was heard: see `noteSpawn`.
     metAt: now,
     lastActivityAt: known.startedAt,
     tokenCount: 0,
@@ -620,7 +682,7 @@ function addAgent(
     swarm: t.swarm,
   }
 
-  if (!isEnded(agent) && isSwarmOver(t, limits, now)) {
+  if (isActive(agent) && isSwarmOver(t, limits, now)) {
     t.swarm += 1
     // Cleared here and not when the sync is done, so that a second new agent
     // of the same sync joins this swarm instead of opening one more.
@@ -657,18 +719,32 @@ function endState(reason: Agent['endReason']): AgentState {
  * An ended agent has nothing in flight and waits on nobody. Its call history
  * is no longer judged, so only its last call is kept, for its summary.
  */
-function closeRun(agent: Agent, now: number): void {
-  agent.endedAt = now
+function closeRun(agent: Agent, endedAt: number): void {
+  agent.endedAt = endedAt
+  delete agent.endSeenAt
   agent.running = []
   agent.asks = []
   agent.recent = agent.recent.slice(-1)
   agent.edited = {}
 }
 
-/** An agent that is running again has no ending. */
-function reopen(agent: Agent): void {
+/**
+ * An agent is at work on a new turn: after it had ended, or after a turn of
+ * it ended and it rested. Nothing of the turn before stands any more: not its
+ * ending, not its answer. It counts in the swarm that is current now.
+ */
+function startTurn(t: Tracker, agent: Agent, now: number): void {
+  agent.state = 'running'
+  agent.lastActivityAt = now
   delete agent.endedAt
+  delete agent.endSeenAt
   delete agent.endReason
+  delete agent.turnEndedAt
+  delete agent.answer
+
+  if (agent.swarm < t.swarm) {
+    agent.swarm = t.swarm
+  }
 }
 
 /** Opens the ask of a call, once: asked again, it is still the same ask. */
@@ -721,17 +797,40 @@ function firstChars(text: string, max: number): string {
 // Swarms
 // ---------------------------------------------------------------------------
 
-/** How many agents of the current swarm are not over yet. */
+/**
+ * How many agents of the current swarm are at work: not over, and not a
+ * teammate resting between two turns, which may never be woken again.
+ */
 export function activeCount(t: Tracker): number {
   let count = 0
 
   for (const agent of t.agents.values()) {
-    if (agent.swarm === t.swarm && !isEnded(agent)) {
+    if (agent.swarm === t.swarm && isActive(agent)) {
       count += 1
     }
   }
 
   return count
+}
+
+/**
+ * Time passed that nothing was running in: the machine slept, or the process
+ * was suspended. The clock that counts an agent's silence is moved on by it,
+ * so that waking up does not make every agent look stalled at once. One that
+ * was stalled already stays as it was: it is still the same stall.
+ */
+export function skipTime(t: Tracker, gap: number, limits: Limits, now: number): void {
+  if (!(gap > 0)) {
+    return
+  }
+
+  const stall = limits.stallMinutes > 0 ? limits.stallMinutes * 60_000 : Infinity
+
+  for (const agent of t.agents.values()) {
+    if (!isEnded(agent) && now - gap - agent.lastActivityAt < stall) {
+      agent.lastActivityAt = Math.min(now, agent.lastActivityAt + gap)
+    }
+  }
 }
 
 /** The agents of the current swarm, in the order they started. */
@@ -748,8 +847,8 @@ function isSwarmOver(t: Tracker, limits: Limits, now: number): boolean {
 
 /**
  * Keeps `swarmEndedAt` true to its meaning: null while an agent of the
- * current swarm is active, else the moment the last of them was seen over.
- * Called at the end of everything that can change a state.
+ * current swarm is at work, else the moment the last of them was seen to end
+ * or to rest. Called at the end of everything that can change a state.
  */
 function settleSwarm(t: Tracker, now: number): void {
   let size = 0
@@ -759,7 +858,7 @@ function settleSwarm(t: Tracker, now: number): void {
       continue
     }
 
-    if (!isEnded(agent)) {
+    if (isActive(agent)) {
       t.swarmEndedAt = null
 
       return

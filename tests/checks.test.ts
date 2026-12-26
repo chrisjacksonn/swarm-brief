@@ -105,7 +105,7 @@ describe('stalled', () => {
     const quiet = agent({ lastActivityAt: NOW - 5 * MINUTE })
 
     expect(stalled(quiet, LIMITS, NOW)).toEqual({
-      key: `stalled:${ID}`,
+      key: `stalled:${ID}:${NOW - 5 * MINUTE}`,
       kind: 'stalled',
       agentIds: [ID],
       evidence: 'quiet for 5m with no tool running',
@@ -147,6 +147,39 @@ describe('stalled', () => {
 
     expect(stalled(agent({ lastActivityAt, asks }), LIMITS, NOW)).toBeNull()
     expect(stalled(agent({ lastActivityAt }), LIMITS, NOW)?.kind).toBe('stalled')
+  })
+
+  test('an agent heard from its spawn is judged even if it never did anything', () => {
+    // Spawned an hour ago, and its first request was never answered.
+    const startedAt = NOW - 60 * MINUTE
+
+    expect(stalled(agent({ startedAt, lastActivityAt: startedAt }), LIMITS, NOW)?.evidence).toBe(
+      'quiet for 1h with no tool running',
+    )
+  })
+
+  test('an agent met in the middle of its run is judged only once it was seen at work', () => {
+    const metAt = NOW - 30 * MINUTE
+
+    // It may be deep in a call that began before the mod was watching.
+    expect(stalled(agent({ metAt, lastActivityAt: metAt }), LIMITS, NOW)).toBeNull()
+    expect(stalled(agent({ metAt, lastActivityAt: metAt - MINUTE }), LIMITS, NOW)).toBeNull()
+    // Seen at work since, and quiet after that: now its silence means something.
+    expect(stalled(agent({ metAt, lastActivityAt: metAt + 1 }), LIMITS, NOW)?.kind).toBe('stalled')
+  })
+
+  test('an agent whose loop the mod cannot hear is not judged', () => {
+    const lastActivityAt = NOW - 30 * MINUTE
+
+    expect(stalled(agent({ isUnseen: true, lastActivityAt }), LIMITS, NOW)).toBeNull()
+  })
+
+  test('two stalls of one agent are two problems, and one stall stays the same problem', () => {
+    const first = agent({ lastActivityAt: NOW - 7 * MINUTE })
+    const later = agent({ lastActivityAt: NOW + 20 * MINUTE })
+
+    expect(stalled(first, LIMITS, NOW)?.key).toBe(stalled(first, LIMITS, NOW + 3 * MINUTE)?.key)
+    expect(stalled(later, LIMITS, NOW + 30 * MINUTE)?.key).not.toBe(stalled(first, LIMITS, NOW)?.key)
   })
 
   test('the evidence says how many minutes it has been quiet', () => {
@@ -568,11 +601,12 @@ describe('ended', () => {
     const failed = agent({
       state: 'failed',
       endReason: 'answer',
+      endedAt: NOW,
       answer: '\n## Could not reach the registry\n\nTried three mirrors.',
     })
 
     expect(ended(failed)).toEqual({
-      key: `failed:${ID}`,
+      key: `failed:${ID}:${NOW}`,
       kind: 'failed',
       agentIds: [ID],
       evidence: 'Could not reach the registry',
@@ -599,11 +633,29 @@ describe('ended', () => {
     const killed = agent({ state: 'killed', startedAt: NOW - 12 * MINUTE, endedAt: NOW })
 
     expect(ended(killed)).toEqual({
-      key: `stopped:${ID}`,
+      key: `stopped:${ID}:${NOW}`,
       kind: 'stopped',
       agentIds: [ID],
       evidence: 'after 12m of work',
     })
+  })
+
+  test('an agent that was given up on says how long nothing was heard of it', () => {
+    const silent = agent({
+      state: 'killed',
+      startedAt: NOW - 20 * MINUTE,
+      endedAt: NOW - 15 * MINUTE,
+      endSeenAt: NOW,
+    })
+
+    expect(ended(silent)?.evidence).toBe('after 5m of work (not heard from for 15m, so taken as stopped)')
+  })
+
+  test('an agent that is woken and fails again is a second problem', () => {
+    const first = ended(agent({ state: 'failed', endedAt: NOW }))
+    const second = ended(agent({ state: 'failed', endedAt: NOW + 10 * MINUTE }))
+
+    expect(second?.key).not.toBe(first?.key)
   })
 
   test('a killed agent with no known end was stopped before it finished', () => {
@@ -632,22 +684,20 @@ describe('findProblems', () => {
       startedAt: NOW - 20 * MINUTE,
       endedAt: NOW - 8 * MINUTE,
     }),
-    agent({ id: 'id-failed', name: 'dep-scan', state: 'failed', endReason: 'error' }),
+    agent({ id: 'id-failed', name: 'dep-scan', state: 'failed', endReason: 'error', endedAt: NOW - MINUTE }),
     agent({ id: 'id-edit-2', name: 'ui-pass', cwd: '/repo', edited: { [file]: NOW } }),
     agent({ id: 'id-edit-1', name: 'css-pass', cwd: '/repo', edited: { [file]: NOW } }),
     agent({ id: 'id-fine', name: 'reader', ...history(call({ tool: 'Read', summary: 'read src/auth.ts' })) }),
     agent({ id: 'id-done', name: 'changelog', state: 'completed', endReason: 'answer', answer: 'All written.' }),
   ]
 
-  test('a mixed swarm gives each problem once, in the order failed, stopped, stalled, looping, clashing', () => {
+  test('a mixed swarm gives each problem once: what goes wrong now, then what is already over', () => {
     expect(findProblems(swarm, LIMITS, NOW)).toEqual([
-      { key: 'failed:id-failed', kind: 'failed', agentIds: ['id-failed'], evidence: 'on an API error' },
-      { key: 'stopped:id-killed', kind: 'stopped', agentIds: ['id-killed'], evidence: 'after 12m of work' },
       {
-        key: 'stalled:id-quiet',
-        kind: 'stalled',
-        agentIds: ['id-quiet'],
-        evidence: 'quiet for 7m with no tool running',
+        key: `clashing:${hash(file)}`,
+        kind: 'clashing',
+        agentIds: ['id-edit-1', 'id-edit-2'],
+        evidence: 'both edited src/auth.ts',
       },
       {
         key: `looping:id-loop:${hash(fail.sig)}`,
@@ -656,10 +706,22 @@ describe('findProblems', () => {
         evidence: '`npm test auth.spec` failed 3 times in a row',
       },
       {
-        key: `clashing:${hash(file)}`,
-        kind: 'clashing',
-        agentIds: ['id-edit-1', 'id-edit-2'],
-        evidence: 'both edited src/auth.ts',
+        key: `stalled:id-quiet:${NOW - 7 * MINUTE}`,
+        kind: 'stalled',
+        agentIds: ['id-quiet'],
+        evidence: 'quiet for 7m with no tool running',
+      },
+      {
+        key: `failed:id-failed:${NOW - MINUTE}`,
+        kind: 'failed',
+        agentIds: ['id-failed'],
+        evidence: 'on an API error',
+      },
+      {
+        key: `stopped:id-killed:${NOW - 8 * MINUTE}`,
+        kind: 'stopped',
+        agentIds: ['id-killed'],
+        evidence: 'after 12m of work',
       },
     ])
   })
@@ -700,11 +762,11 @@ describe('findProblems', () => {
       agent({ id: 'bbb', state: 'failed' }),
     ]
 
-    expect(findProblems(agents, LIMITS, NOW).map(problem => problem.key)).toEqual([
-      'failed:mmm',
-      'failed:bbb',
-      'stalled:zzz',
-      'stalled:aaa',
+    expect(findProblems(agents, LIMITS, NOW).map(problem => [problem.kind, ...problem.agentIds])).toEqual([
+      ['stalled', 'zzz'],
+      ['stalled', 'aaa'],
+      ['failed', 'mmm'],
+      ['failed', 'bbb'],
     ])
   })
 
@@ -712,7 +774,7 @@ describe('findProblems', () => {
     const pass = call()
     const stuck = agent({ ...history(pass, pass, pass, pass), lastActivityAt: NOW - 7 * MINUTE })
 
-    expect(findProblems([stuck], LIMITS, NOW).map(problem => problem.kind)).toEqual(['stalled', 'looping'])
+    expect(findProblems([stuck], LIMITS, NOW).map(problem => problem.kind)).toEqual(['looping', 'stalled'])
   })
 
   test('the limits it is given are the ones it checks against', () => {
@@ -724,7 +786,7 @@ describe('findProblems', () => {
     const strict: Limits = { ...LIMITS, stallMinutes: 2, loopSameCalls: 2 }
 
     expect(findProblems(agents, LIMITS, NOW)).toEqual([])
-    expect(findProblems(agents, strict, NOW).map(problem => problem.kind)).toEqual(['stalled', 'looping'])
+    expect(findProblems(agents, strict, NOW).map(problem => problem.kind)).toEqual(['looping', 'stalled'])
   })
 
   test('a healthy swarm has no problems', () => {

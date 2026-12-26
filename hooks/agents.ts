@@ -10,6 +10,27 @@ export function isEnded(agent: Agent): boolean {
 }
 
 /**
+ * True while an agent is at work: its run is not over, and it is not resting
+ * between two turns until a message wakes it (`idle`, a teammate's state).
+ */
+export function isActive(agent: Agent): boolean {
+  return !isEnded(agent) && agent.state !== 'idle'
+}
+
+/**
+ * When an agent last finished something, as news: the end of its run, or for
+ * one that rests between turns the end of its latest turn. Undefined while it
+ * is at work.
+ */
+export function finishedAt(agent: Agent): number | undefined {
+  if (isEnded(agent)) {
+    return agent.endSeenAt ?? agent.endedAt ?? agent.lastActivityAt
+  }
+
+  return agent.state === 'idle' ? agent.turnEndedAt : undefined
+}
+
+/**
  * The asks that count as "needs you": open long enough that no automatic
  * check is still deciding them. An ended agent waits on nobody.
  */

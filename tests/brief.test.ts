@@ -2,8 +2,9 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Agent, Brief, Finding, Limits, Memo, Problem } from '../types'
 
-import { briefText, buildBrief } from '../hooks/brief'
+import { briefText, buildBrief, findingFor } from '../hooks/brief'
 import type { BriefInput } from '../hooks/brief'
+import { fingerprint } from '../hooks/written'
 
 const LIMITS: Limits = {
   stallMinutes: 5,
@@ -118,7 +119,7 @@ function build(over: Partial<BriefInput> = {}): Brief {
 
 describe('counts', () => {
   test('the example the brief was asked for comes out word for word', () => {
-    const active = ['pending', 'running', 'waiting', 'idle'] as const
+    const active = ['pending', 'running', 'waiting'] as const
     const agents = [
       ...several(15, i => finished(`done-${i}`, 1)),
       ...several(7, i => named(`busy-${i}`, { state: active[i % active.length] ?? 'running' })),
@@ -126,6 +127,24 @@ describe('counts', () => {
     ]
 
     expect(build({ agents }).counts).toBe('24 agents: 15 done, 7 working, 2 need you')
+  })
+
+  test('a teammate resting between turns is neither working nor done', () => {
+    const agents = [
+      finished('scout', 1),
+      named('mate-a', { state: 'idle' }),
+      named('mate-b', { state: 'idle' }),
+      asking('mate-c', 'wants to run git push', 2, { state: 'idle' }),
+    ]
+
+    // One that waits on the person needs them, whatever else it does.
+    expect(build({ agents }).counts).toBe('4 agents: 1 done, 0 working, 1 needs you, 2 idle')
+  })
+
+  test('a swarm whose agents are all gone says so instead of counting to zero', () => {
+    const agents = [finished('from-before', 1, { swarm: 1 })]
+
+    expect(build({ agents, swarm: 2 }).counts).toBe('No agents running')
   })
 
   test('one agent and one ask are singular', () => {
@@ -365,17 +384,33 @@ describe('since you last looked', () => {
     const brief = build({ agents })
 
     expect(brief.since).toEqual([
-      { who: 'scout', text: 'Found two unused packages.' },
-      { who: 'silent', text: 'finished' },
       { who: 'blank', text: 'finished' },
+      { who: 'silent', text: 'finished' },
+      { who: 'scout', text: 'Found two unused packages.' },
     ])
     expect(brief.moreSince).toBe(0)
   })
 
-  test('the lines run in the order the agents finished', () => {
+  test('the newest comes first, whether a finding or an answer speaks for it', () => {
     const agents = [finished('last', 1), finished('first', 6), finished('middle', 4)]
+    const findings = [finding(['middle'], 'The cache is never cleared.')]
 
-    expect(build({ agents }).since.map(line => line.who)).toEqual(['first', 'middle', 'last'])
+    expect(build({ agents }).since.map(line => line.who)).toEqual(['last', 'middle', 'first'])
+    expect(build({ agents, memo: written(findings) }).since.map(line => line.who)).toEqual([
+      'last',
+      'middle',
+      'first',
+    ])
+  })
+
+  test('a finding about several agents stands where the last of them finished', () => {
+    const agents = [finished('early', 7), finished('between', 4), finished('late', 1)]
+    const findings = [finding(['early', 'late'], 'The auth token check is skipped.')]
+
+    expect(build({ agents, memo: written(findings) }).since.map(line => line.who)).toEqual([
+      'early + late',
+      'between',
+    ])
   })
 
   test('two agents that found the same thing share one line', () => {
@@ -396,8 +431,8 @@ describe('since you last looked', () => {
     const findings = [finding(['web', 'api'], 'The auth token check is skipped.')]
 
     expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'web + api', text: 'The auth token check is skipped.' },
       { who: 'docs', text: 'Rewrote the install guide.' },
+      { who: 'web + api', text: 'The auth token check is skipped.' },
     ])
   })
 
@@ -410,9 +445,46 @@ describe('since you last looked', () => {
     ]
 
     expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'api', text: 'The auth token check is skipped.' },
       { who: 'web', text: 'The session cookie is not renewed.' },
+      { who: 'api', text: 'The auth token check is skipped.' },
     ])
+  })
+
+  test('"unclear" does not hide what an agent did answer', () => {
+    const agents = [finished('api', 5, { answer: 'Found 3 issues in src/api.ts.' }), finished('nap', 4)]
+    const findings = [finding(['api'], 'unclear'), finding(['nap'], 'Unclear.')]
+
+    // The one with no words of its own keeps the model's.
+    expect(build({ agents, memo: written(findings) }).since).toEqual([
+      { who: 'nap', text: 'Unclear.' },
+      { who: 'api', text: 'Found 3 issues in src/api.ts.' },
+    ])
+  })
+
+  test('a finding about an earlier answer gives way to the newer answer', () => {
+    const before = finished('dep-scan', 5, { answer: 'Only lodash is outdated.' })
+    const after = finished('dep-scan', 1, { answer: 'Upgrade to lodash 4.17.21.' })
+    const told = { [idOf('dep-scan')]: fingerprint(before, '') }
+    const known = { ...written([finding(['dep-scan'], 'Only lodash is behind.')]), told }
+
+    expect(build({ agents: [before], memo: known }).since).toEqual([
+      { who: 'dep-scan', text: 'Only lodash is behind.' },
+    ])
+    expect(findingFor(before, known)).toBe('Only lodash is behind.')
+
+    // Asked a follow-up, it answered again, and the model has not been told yet.
+    expect(build({ agents: [after], memo: known }).since).toEqual([
+      { who: 'dep-scan', text: 'Upgrade to lodash 4.17.21.' },
+    ])
+    expect(findingFor(after, known)).toBeNull()
+  })
+
+  test("a teammate's finished turn is listed while it rests, and not once it is back at work", () => {
+    const resting = named('mate', { state: 'idle', turnEndedAt: NOW - MINUTE, answer: 'The parser is ported.' })
+
+    expect(build({ agents: [resting] }).since).toEqual([{ who: 'mate', text: 'The parser is ported.' }])
+    expect(build({ agents: [{ ...resting, state: 'running' }] }).since).toEqual([])
+    expect(build({ agents: [{ ...resting, turnEndedAt: SINCE - 1 }] }).since).toEqual([])
   })
 
   test('a finding with no words covers nobody', () => {
@@ -428,7 +500,8 @@ describe('since you last looked', () => {
     const agents = [
       named('before', { state: 'completed', endedAt: SINCE - 1 }),
       named('at', { state: 'completed', endedAt: SINCE }),
-      named('no-end', { state: 'completed' }),
+      // With no end time on record, the last thing it was seen doing stands in.
+      named('no-end', { state: 'completed', lastActivityAt: SINCE - 1 }),
     ]
     const findings = [finding(['before'], 'Old news.')]
 
@@ -464,10 +537,23 @@ describe('since you last looked', () => {
 
     expect(brief.since).toEqual([
       { who: 'done-4 + done-5', text: 'The cache is never cleared.' },
-      { who: 'done-0', text: 'finished' },
-      { who: 'done-1', text: 'finished' },
+      { who: 'done-3', text: 'finished' },
+      { who: 'done-2', text: 'finished' },
     ])
     expect(brief.moreSince).toBe(2)
+  })
+
+  test('asked for more lines, it shows what the pane has no room for', () => {
+    const agents = [
+      ...several(6, i => finished(`done-${i}`, 7 - i)),
+      ...several(5, i => asking(`asker-${i}`, 'wants to run git push', 9 - i)),
+    ]
+    const brief = build({ agents, maxLines: 40 })
+
+    expect(brief.since).toHaveLength(6)
+    expect(brief.moreSince).toBe(0)
+    expect(brief.needs).toHaveLength(5)
+    expect(brief.moreNeeds).toBe(0)
   })
 })
 
@@ -514,6 +600,57 @@ describe('names', () => {
     for (const raw of [...Object.values(id), 'agent-0f3a9c21bb']) {
       expect(shown).not.toContain(raw)
     }
+  })
+
+  test('a long list of names is cut short, so the finding itself still shows', () => {
+    const agents = several(9, i => finished(`summarize-package-${i}`, 5))
+    const findings = [{ agentIds: agents.map(one => one.id), text: 'Every package lacks a license.' }]
+
+    expect(build({ agents, memo: written(findings) }).since).toEqual([
+      { who: 'summarize-package-0 + summarize-package-1 + 7 more', text: 'Every package lacks a license.' },
+    ])
+  })
+
+  test('a clash always names two agents, however long their names are', () => {
+    const one = named('rewrite the settings screen', { state: 'running' })
+    const other = named('rewrite the profile screens', { state: 'running' })
+    const third = named('rewrite the search results', { state: 'running' })
+    const ids = [one.id, other.id, third.id]
+    const clash = (agentIds: string[], file: string): Problem => ({
+      key: `clashing:${file}`,
+      kind: 'clashing',
+      agentIds,
+      evidence: `both edited ${file}`,
+    })
+
+    expect(build({ agents: [one, other, third], problems: [clash(ids.slice(0, 2), 'a.ts')] }).problems).toEqual([
+      {
+        who: 'rewrite the profile screens + rewrite the settings screen',
+        text: 'clashing, both edited a.ts',
+      },
+    ])
+    expect(build({ agents: [one, other, third], problems: [clash(ids, 'a.ts')] }).problems[0]?.who).toBe(
+      'rewrite the profile screens + rewrite the search results + 1 more',
+    )
+  })
+
+  test('two clashes are only joined into one line when the same agents are in both', () => {
+    const names = ['refactor the first module', 'refactor the other module', 'refactor the third module', 'zz-last']
+    const agents = names.map(name => named(name))
+    const [a, b, c, z] = agents.map(one => one.id)
+    const problems: Problem[] = [
+      { key: 'c1', kind: 'clashing', agentIds: [a, b, c].map(String), evidence: '3 agents edited src/a.ts' },
+      // Shown with the same words, "+ 1 more", but another agent.
+      { key: 'c2', kind: 'clashing', agentIds: [a, b, z].map(String), evidence: '3 agents edited src/b.ts' },
+    ]
+    const lines = build({ agents, problems }).problems
+
+    expect(lines).toHaveLength(2)
+    expect(lines[0]?.who).toBe(lines[1]?.who)
+    expect(lines.map(line => line.text)).toEqual([
+      'clashing, 3 agents edited src/a.ts',
+      'clashing, 3 agents edited src/b.ts',
+    ])
   })
 })
 
@@ -612,8 +749,8 @@ describe('briefText', () => {
         'Looks wrong:',
         '  stuck: stalled, quiet for 7m with no tool running',
         'Since you last looked (8m ago):',
-        '  api + web: The auth token check is skipped.',
         '  docs: Rewrote the install guide.',
+        '  api + web: The auth token check is skipped.',
         'Mostly on track: one agent is stuck.',
         'Written part is 3m old (last call failed: rate limited)',
         'brief: 2 calls, 5.2k in / 640 out tokens',

@@ -2,8 +2,9 @@
 
 import type { Agent, AgentState, Brief, Limits, Line, Memo, Problem, ProblemKind } from '../types'
 
-import { nameAgents, openAsks } from './agents'
+import { finishedAt, nameAgents, openAsks } from './agents'
 import { ago, clean, firstLine, kilo, plural } from './text'
+import { fingerprint } from './written'
 
 export type BriefInput = {
   /** Every agent the tracker holds, of any swarm. */
@@ -20,16 +21,21 @@ export type BriefInput = {
    * so the read says how old it is. Left out, it counts as current.
    */
   isWrittenCurrent?: boolean
+  /** The most lines each section shows. Left out, the pane's three. */
+  maxLines?: number
 }
 
-// The most lines each section shows. With the counts, three headers, the read
-// and the last row, a brief with every section full comes to 15 rows.
-const MAX_NEEDS = 3
-const MAX_PROBLEMS = 3
-const MAX_SINCE = 3
+// The most lines each section of the pane shows. With the counts, three
+// headers, the read and the last row, a brief with every section full comes
+// to 15 rows. What does not fit is counted in the header, and /swarm prints it.
+const PANE_LINES = 3
 
 // A backstop: an ask or a piece of evidence should arrive far shorter than this.
 const MAX_DETAIL = 200
+// The room the names at the start of a line may take, so that what follows them still shows.
+const NAMES_ROOM = 50
+// What the model writes for an agent whose data did not say what it found.
+const UNCLEAR = /^unclear[.!]?$/i
 
 // What each kind of problem is called on screen.
 export const KIND_WORDS: Record<ProblemKind, string> = {
@@ -48,13 +54,18 @@ export function buildBrief(input: BriefInput): Brief {
   // Named over every agent, not one swarm, so a name never changes.
   const names = nameAgents(agents)
   const current = agents.filter(agent => agent.swarm === input.swarm)
-  const needs = cap(needLines(agents, names, limits, now), MAX_NEEDS)
-  const wrong = cap(problemLines(input.problems, agents, names, memo.since), MAX_PROBLEMS)
-  const since = sinceLines(agents, names, memo)
+  const max = input.maxLines ?? PANE_LINES
+  const needs = cap(needLines(agents, names, limits, now), max)
+  const wrong = cap(problemLines(input.problems, agents, names, memo.since), max)
+  const since = sinceLines(agents, names, memo, max)
+  const counts = countsLine(current, limits, now)
+  // The read speaks of the swarm as it was counted then: new agents alone make it old.
+  const isCurrent =
+    input.isWrittenCurrent !== false && (memo.written?.counts === undefined || memo.written.counts === counts)
 
   return {
     hasAgents: agents.length > 0,
-    counts: countsLine(current, limits, now),
+    counts,
     needs: needs.shown,
     moreNeeds: needs.more,
     problems: wrong.shown,
@@ -63,7 +74,7 @@ export function buildBrief(input: BriefInput): Brief {
     sinceTitle: since.shown.length > 0 ? `Since you last looked (${ago(now - memo.since)} ago)` : '',
     since: since.shown,
     moreSince: since.more,
-    read: readLine(memo, input.isWrittenCurrent !== false, now),
+    read: readLine(memo, isCurrent, now),
     stale: staleNote(memo, now),
     footer: footerLine(memo),
   }
@@ -115,25 +126,60 @@ function nameOf(names: Names, id: string): string {
   return names.get(id) ?? 'unnamed agent'
 }
 
-/** True when the agent ended at `since` or later. */
-function endedSince(agent: Agent, since: number): boolean {
-  return agent.endedAt !== undefined && agent.endedAt >= since
+/** True when the agent finished at `since` or later: its run, or for one that rests, its latest turn. */
+function finishedSince(agent: Agent, since: number): boolean {
+  const at = finishedAt(agent)
+
+  return at !== undefined && at >= since
+}
+
+/**
+ * Several names at the start of a line: `a + b`, and past the room they may
+ * take, `a + b + 3 more`, so that a long list never pushes the text off the
+ * row. The first `atLeast` of them are always spelled out.
+ */
+function joinNames(names: readonly string[], atLeast: number): string {
+  let joined = names[0] ?? 'unnamed agent'
+  let taken = 1
+
+  for (const name of names.slice(1)) {
+    if (taken >= atLeast && joined.length + name.length + 3 > NAMES_ROOM) {
+      break
+    }
+
+    joined = `${joined} + ${name}`
+    taken += 1
+  }
+
+  return taken >= names.length ? joined : `${joined} + ${names.length - taken} more`
 }
 
 /** `24 agents: 15 done, 7 working, 2 need you`, for the agents of one swarm. */
 function countsLine(agents: readonly Agent[], limits: Limits, now: number): string {
+  if (agents.length === 0) {
+    // Every agent of this swarm is gone from the list (a cleared conversation, say).
+    return 'No agents running'
+  }
+
   const inState = (state: AgentState) => agents.filter(agent => agent.state === state).length
   const done = inState('completed')
   const failed = inState('failed')
   const stopped = inState('killed')
   // An ended agent has no open asks, so this counts active agents alone.
-  const needYou = agents.filter(agent => openAsks(agent, limits, now).length > 0).length
-  const working = agents.length - done - failed - stopped - needYou
+  const isAsking = (agent: Agent) => openAsks(agent, limits, now).length > 0
+  const needYou = agents.filter(isAsking).length
+  // A teammate between two turns: not at work, and not done either.
+  const idle = agents.filter(agent => agent.state === 'idle' && !isAsking(agent)).length
+  const working = agents.length - done - failed - stopped - needYou - idle
   const parts = [
     `${done} done`,
     `${working} working`,
     `${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
   ]
+
+  if (idle > 0) {
+    parts.push(`${idle} idle`)
+  }
 
   if (failed > 0) {
     parts.push(`${failed} failed`)
@@ -177,10 +223,13 @@ function problemLines(
       continue
     }
 
-    // By name, so the same pair always reads the same way round.
-    const who = problem.agentIds.map(id => nameOf(names, id)).sort().join(' + ')
+    // By name, so the same pair always reads the same way round. Two names are
+    // always there: a clash that names one agent does not say who it is with.
+    const who = joinNames(problem.agentIds.map(id => nameOf(names, id)).sort(), 2)
     const text = `${KIND_WORDS[problem.kind]}, ${clean(problem.evidence, MAX_DETAIL)}`
-    const seen = problem.kind === 'clashing' ? clashes.get(who) : undefined
+    // Told apart by who is in it and not by the words shown, which may be cut short.
+    const party = [...problem.agentIds].sort().join('+')
+    const seen = problem.kind === 'clashing' ? clashes.get(party) : undefined
 
     if (seen !== undefined) {
       seen.files += 1
@@ -191,7 +240,7 @@ function problemLines(
     const line = { who, text }
 
     if (problem.kind === 'clashing') {
-      clashes.set(who, { line, text, files: 1 })
+      clashes.set(party, { line, text, files: 1 })
     }
 
     lines.push(line)
@@ -213,24 +262,34 @@ function isShown(problem: Problem, byId: ReadonlyMap<string, Agent>, since: numb
   }
 
   // An agent that failed or was stopped is news only until the person has looked.
-  return involved.some(agent => agent !== undefined && endedSince(agent, since))
+  return involved.some(agent => agent !== undefined && finishedSince(agent, since))
 }
 
+/** One line of the "since" section before its words are made: who it is about, and when they finished. */
+type Entry = { ids: string[]; at: number; finding?: string }
+
 /**
- * What finished since the person last looked: first the model's findings,
- * which may speak for several agents at once, then each agent no finding covers.
+ * What finished since the person last looked, the newest first. A finding of
+ * the model speaks for every agent it names; an agent no finding covers gets a
+ * line of its own, from the start of its answer.
  */
 function sinceLines(
   agents: readonly Agent[],
   names: Names,
   memo: Memo,
+  max: number,
 ): { shown: Line[]; more: number } {
-  const finished = agents
-    .filter(agent => agent.state === 'completed' && endedSince(agent, memo.since))
-    .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0))
-  const uncovered = new Set(finished.map(agent => agent.id))
-  const shown: Line[] = []
-  let total = 0
+  const finished = new Map<string, Agent>()
+
+  for (const agent of agents) {
+    // A failed or stopped agent is listed under "Looks wrong" instead.
+    if (agent.state !== 'failed' && agent.state !== 'killed' && finishedSince(agent, memo.since)) {
+      finished.set(agent.id, agent)
+    }
+  }
+
+  const uncovered = new Set(finished.keys())
+  const entries: Entry[] = []
 
   for (const finding of memo.written?.findings ?? []) {
     const text = clean(finding.text, 140)
@@ -240,41 +299,74 @@ function sinceLines(
       continue
     }
 
-    const who: string[] = []
+    const ids: string[] = []
 
     for (const id of finding.agentIds) {
+      const agent = finished.get(id)
+
       // An agent gets one line: the first finding about it wins.
-      if (uncovered.has(id)) {
+      if (agent !== undefined && uncovered.has(id) && speaksFor(text, agent, memo)) {
         uncovered.delete(id)
-        who.push(nameOf(names, id))
+        ids.push(id)
       }
     }
 
-    if (who.length > 0) {
-      total += 1
-
-      if (shown.length < MAX_SINCE) {
-        shown.push({ who: who.join(' + '), text })
-      }
+    if (ids.length > 0) {
+      entries.push({ ids, at: Math.max(...ids.map(id => whenFinished(finished.get(id)))), finding: text })
     }
   }
 
-  for (const agent of finished) {
-    if (!uncovered.has(agent.id)) {
-      continue
+  for (const id of uncovered) {
+    entries.push({ ids: [id], at: whenFinished(finished.get(id)) })
+  }
+
+  // `sort` is stable: among lines of the same moment the findings stay first.
+  entries.sort((a, b) => b.at - a.at)
+
+  // Only a line that will be drawn is made: an answer is long, and there may be hundreds.
+  const shown = entries.slice(0, max).map(entry => {
+    const said = entry.finding ?? firstLine(finished.get(entry.ids[0] ?? '')?.answer, 100)
+
+    return {
+      who: joinNames(entry.ids.map(id => nameOf(names, id)), 1),
+      text: said === '' ? 'finished' : said,
     }
+  })
 
-    total += 1
+  return { shown, more: entries.length - shown.length }
+}
 
-    // Only a line that will be drawn is made: an answer is long, and there may be hundreds.
-    if (shown.length < MAX_SINCE) {
-      const said = firstLine(agent.answer, 100)
+/** The model's finding about one agent, when it has one that still speaks for it. */
+export function findingFor(agent: Agent, memo: Memo): string | null {
+  for (const finding of memo.written?.findings ?? []) {
+    const text = clean(finding.text, 140)
 
-      shown.push({ who: nameOf(names, agent.id), text: said === '' ? 'finished' : said })
+    if (text !== '' && finding.agentIds.includes(agent.id)) {
+      // The first finding about an agent is the one the brief shows.
+      return speaksFor(text, agent, memo) ? text : null
     }
   }
 
-  return { shown, more: total - shown.length }
+  return null
+}
+
+function whenFinished(agent: Agent | undefined): number {
+  return (agent === undefined ? undefined : finishedAt(agent)) ?? 0
+}
+
+/**
+ * Whether a finding of the model still speaks for an agent. Not when the
+ * agent has answered again since the model was told of it (a follow-up, say):
+ * then the finding is about an earlier answer. And not when the model wrote
+ * "unclear" for an agent that did answer: its own words say more.
+ */
+function speaksFor(text: string, agent: Agent, memo: Memo): boolean {
+  // A memo from before `told` existed says nothing either way.
+  if (memo.told !== undefined && memo.told[agent.id] !== fingerprint(agent, '')) {
+    return false
+  }
+
+  return !(UNCLEAR.test(text) && firstLine(agent.answer, 100) !== '')
 }
 
 /** The model's one-line read, or null when it wrote none. */

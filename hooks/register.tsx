@@ -1,14 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
-import type { Agent, Brief, Limits, Listed, Memo, Past, Problem } from '../types'
+import type { Agent, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
 
-import { isEnded, nameAgents, openAsks } from './agents'
-import { KIND_WORDS, briefText, buildBrief } from './brief'
+import { finishedAt, isEnded, nameAgents, openAsks } from './agents'
+import { KIND_WORDS, briefText, buildBrief, findingFor } from './brief'
 import { findProblems } from './checks'
 import { agentCard, askText, findAgent, listNames, parseCommand, splitAsk } from './commands'
 import { drawPane } from './pane'
-import { pastOf, restorePast } from './past'
+import { pastKey, pastOf, rejoin, restorePast } from './past'
 import { clean, hash } from './text'
 import {
   activeCount,
@@ -20,6 +20,7 @@ import {
   noteCallStart,
   noteSpawn,
   noteTurnEnd,
+  skipTime,
   syncList,
 } from './tracker'
 import {
@@ -28,6 +29,7 @@ import {
   buildRequest,
   decideWrite,
   fingerprint,
+  owedCount,
   parseReply,
   pickChanges,
   swarmSignature,
@@ -87,6 +89,11 @@ const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'cons
 const LONG_ARGUMENT = 4000
 // The most finished agents named in one request, so the reply always fits.
 const MAX_FINISHED_SENT = 20
+// The most findings held at once. Past it the oldest are dropped, and those
+// agents show the start of their own answer again.
+const MAX_FINDINGS_HELD = 60
+// The lines per section when /swarm prints what the pane had no room for.
+const FULL_LINES = 40
 // The person's own typing: at the terminal, or from their phone over Remote Control.
 const FROM_THE_PERSON = new Set(['composer', 'bridge'])
 
@@ -100,6 +107,13 @@ const MAX_FAILURES = 5
 // (three minutes' worth) is given up on, so one call that never answers
 // cannot stop the mod for good.
 const GIVE_UP_TICKS = Math.ceil(180 / LIMITS.tickSeconds)
+// A command waits this long for a fresh look at the swarm, then answers from
+// what is known: /swarm must answer even when the engine does not.
+const COMMAND_WAITS_MS = 2000
+// More time than this between two looks that the timer's ticks do not account
+// for means nothing ran in between: the machine slept, or the process was
+// suspended. No agent did anything then, so that time is not held against one.
+const SLEPT_MS = Math.max(30_000, 3 * LIMITS.tickSeconds * 1000)
 
 const EMPTY_BRIEF: Brief = {
   hasAgents: false,
@@ -158,12 +172,17 @@ let looking: Promise<void> | undefined
 let lookingSince = 0
 // Counts the looks started, so one that was given up on can tell it is stale.
 let lookNumber = 0
+// When the last look read the clock, and the tick count then.
+let lookedAt = 0
+let lookedAtTick = 0
 let quietLooks = 0
 let failures = 0
 let isListDue = true
 let published = ''
 let remembered = ''
 let logged = new Set<string>()
+// After a reload: what is kept of the agents the list shows, until the list is read.
+let rejoining: PastActive[] = []
 
 // The pane
 let openedForSwarm = 0
@@ -174,13 +193,15 @@ let stoppedAt = 0
 // The written part
 let isWriting = false
 let writingSince = 0
-let isFinalOwed = false
+// Counts the calls started, so one that was given up on cannot land over a newer one.
+let writeNumber = 0
 let lastWriteAt = 0
 // The swarm as it stood when a call last failed: the same request is not made twice.
 let failedFor = ''
 // A swarm in which nothing has happened yet. The written part starts out as
 // "made for" this, so the first call waits for a real change.
 const NOTHING_YET = swarmSignature({ agents: [], problems: [], limits: LIMITS, now: 0 })
+// What the model was last told of each agent. Kept in the memo too, as `told`.
 let sent: Record<string, string> = {}
 let tokensAtLastRead: Record<string, number> = {}
 let latestSeen: Record<string, string> = {}
@@ -192,7 +213,8 @@ function writtenFor(): string {
 }
 
 function nowMs(): number {
-  return clockAt + (performance.now() - perfAt)
+  // Before the first reading of the engine's clock, the machine's own stands in.
+  return clockAt === 0 ? Date.now() : clockAt + (performance.now() - perfAt)
 }
 
 async function syncClock($: EngineInterface): Promise<number> {
@@ -232,6 +254,10 @@ function toListed(info: AgentInfo): Listed {
     startTime: info.startTime,
     tokenCount: info.tokenCount,
     lastRequestAt: info.lastRequest?.at,
+    // A teammate in a terminal pane of its own: the engine runs no loop for it
+    // here, so it has no model to name and no event of it is heard. Asked of
+    // teammates alone, so that a subagent is always judged.
+    isUnseen: info.kind === 'in_process_teammate' && info.model === undefined,
   }
 }
 
@@ -263,8 +289,19 @@ function isNews(problem: Problem): boolean {
   }
 
   const agent = tracker.agents.get(problem.agentIds[0] ?? '')
+  const at = agent === undefined ? undefined : finishedAt(agent)
 
-  return agent?.endedAt !== undefined && agent.endedAt >= memo.since
+  return at !== undefined && at >= memo.since
+}
+
+/** How many finished agents the model has still to be told of. */
+function owedNow(agents: Agent[]): number {
+  return owedCount({ agents, sent, since: memo.since, limits: LIMITS })
+}
+
+/** Whether the swarm is over and its one final brief has not been made yet. */
+function isFinalOwed(): boolean {
+  return tracker.swarmEndedAt !== null && memo.finalFor !== tracker.swarmEndedAt
 }
 
 // ---------------------------------------------------------------------------
@@ -286,43 +323,40 @@ async function loadMemo($: EngineInterface): Promise<void> {
   // shows now is known, so it is only redrawn when the brief really differs.
   const past = await read($, pastAtom)
 
-  restorePast(tracker, past)
-  remembered = pastKey()
+  rejoining = restorePast(tracker, past, now)
   openedForSwarm = past.paneOpenedFor ?? 0
+  remembered = pastMark()
   published = JSON.stringify(await read($, briefAtom))
 
-  // The model was told of these before the reload: they are not described again.
-  for (const agent of tracker.agents.values()) {
-    if (isEnded(agent)) {
-      sent[agent.id] = fingerprint(agent, '')
+  if (memo.told !== undefined) {
+    // What the model was really told before the reload.
+    sent = { ...memo.told }
+  } else {
+    // A memo from before that was kept. Its ended agents count as told: told
+    // again, a long session would be paid for twice.
+    for (const agent of tracker.agents.values()) {
+      if (isEnded(agent)) {
+        sent[agent.id] = fingerprint(agent, '')
+      }
     }
   }
 }
 
 /** Changes exactly when what is stored of the past would. Cheap: it is asked at every look. */
-function pastKey(): string {
-  let ended = 0
-  let latest = 0
-
-  for (const agent of tracker.agents.values()) {
-    if (isEnded(agent)) {
-      ended += 1
-      latest = Math.max(latest, agent.endedAt ?? 0)
-    }
-  }
-
-  return `${tracker.swarm}|${tracker.swarmEndedAt}|${ended}|${latest}|${openedForSwarm}`
+function pastMark(): string {
+  return `${pastKey(tracker)}|${openedForSwarm}`
 }
 
-/** Keeps the ended agents where a reload of the mod can find them again. */
+/** Keeps what a reload of the mod must find again. */
 async function savePast($: EngineInterface): Promise<void> {
-  const key = pastKey()
+  const mark = pastMark()
 
-  if (key !== remembered) {
+  if (mark !== remembered) {
     const past: Past = { ...pastOf(tracker), paneOpenedFor: openedForSwarm }
 
-    remembered = key
     await update($, pastAtom, () => past)
+    // Only once it is stored: a write that failed is tried again at the next look.
+    remembered = mark
   }
 }
 
@@ -391,6 +425,16 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
 
   try {
     const now = await syncClock($)
+    // Time since the last look that the timer's ticks do not account for.
+    const unticked = lookedAt === 0 ? 0 : now - lookedAt - (ticks - lookedAtTick) * LIMITS.tickSeconds * 1000
+
+    lookedAt = now
+    lookedAtTick = ticks
+
+    if (unticked > SLEPT_MS) {
+      skipTime(tracker, unticked, LIMITS, now)
+    }
+
     const isBusy = activeCount(tracker) > 0
 
     if (memo.since === 0) {
@@ -401,8 +445,6 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
     quietLooks = isBusy || isListDue ? 0 : quietLooks + 1
 
     if (quietLooks % QUIET_LIST_EVERY === 0) {
-      isListDue = false
-
       const listed = (await $.agent.list()).filter(info => info != null).map(toListed)
 
       // This look was given up on and a newer one has run: its list is old news.
@@ -410,7 +452,14 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
         return
       }
 
+      // Only now: a read that failed is still due at the next look.
+      isListDue = false
       syncList(tracker, listed, LIMITS, now)
+
+      if (rejoining.length > 0) {
+        rejoin(tracker, rejoining)
+        rejoining = []
+      }
     }
 
     const agents = allAgents()
@@ -427,7 +476,14 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
     const isPaneOpen = await tendPane($)
 
     await notify($, agents, problems, now)
-    await savePast($)
+
+    try {
+      await savePast($)
+    } catch (error) {
+      // Only a reload would miss it. The pane must not go blank over that.
+      report($, 'storing what a reload needs', error)
+    }
+
     await publish($, agents, problems, now)
 
     if (mayWrite) {
@@ -455,9 +511,25 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
   }
 }
 
+/** A look for a command: waited for a moment only, since a command must answer whatever the engine does. */
+async function lookBriefly($: EngineInterface): Promise<void> {
+  isListDue = true
+
+  const patience = $.clock.sleep(COMMAND_WAITS_MS).catch(() => undefined)
+
+  await Promise.race([look($, false), patience])
+}
+
 function arm($: EngineInterface): void {
-  timer?.cancel()
+  try {
+    timer?.cancel()
+  } catch {
+    // Already gone.
+  }
+
   failures = 0
+  // A fresh start: what goes wrong from here on is said again, once per place.
+  logged = new Set()
   timer = $.clock.every(LIMITS.tickSeconds * 1000, () => {
     ticks += 1
     void look($, true)
@@ -476,16 +548,24 @@ async function tendPane($: EngineInterface): Promise<boolean> {
     // Once per swarm: a pane the person closed stays closed. Opened from a
     // timer it is unasked, so the engine itself holds it back on a terminal
     // that is too narrow and shows it once there is room.
+    const before = openedForSwarm
+
     openedForSwarm = tracker.swarm
 
-    const opened = await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
+    try {
+      const opened = await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
 
-    mayBeUndrawn = !opened.isPlaced
+      mayBeUndrawn = !opened.isPlaced
+    } catch (error) {
+      // Not opened after all: the next look tries again, and this one goes on.
+      openedForSwarm = before
+      report($, 'opening the pane', error)
+    }
   }
 
   // With nothing running the answer only matters while a final brief is owed
   // or a pane waits undrawn, and then a look in six is often enough.
-  const isAsked = active > 0 || ((isFinalOwed || mayBeUndrawn) && quietLooks % QUIET_LIST_EVERY === 0)
+  const isAsked = active > 0 || ((isFinalOwed() || mayBeUndrawn) && quietLooks % QUIET_LIST_EVERY === 0)
 
   if (!isAsked) {
     return isPaneDrawn
@@ -514,19 +594,38 @@ async function tendPane($: EngineInterface): Promise<boolean> {
 
 // What is kept of notifications no longer on show, so the list cannot grow for ever.
 const OLD_KEYS_KEPT = 200
-const CLASHING = 'clashing-agent:'
+
+/** Something to tell the person of, once: `keys` are what it is remembered by. */
+type Notice = { keys: string[]; text: string; isStop: boolean }
+
+/**
+ * What a clash is remembered by: each pair of agents in it. The same two
+ * agents on six files are one problem. Two other agents on the same file an
+ * hour later are a new one, and so is an agent that joins.
+ */
+function pairsOf(agentIds: readonly string[]): string[] {
+  const ids = [...agentIds].sort()
+  const pairs: string[] = []
+
+  for (let i = 0; i < ids.length; i += 1) {
+    for (let j = i + 1; j < ids.length; j += 1) {
+      pairs.push(`clash:${ids[i]}+${ids[j]}`)
+    }
+  }
+
+  return pairs
+}
 
 async function notify($: EngineInterface, agents: Agent[], problems: Problem[], now: number): Promise<void> {
   const names = nameAgents(agents)
-  const found: { key: string; text: string; isStop: boolean; clashing: string[] }[] = []
+  const found: Notice[] = []
 
   for (const agent of agents) {
     for (const ask of openAsks(agent, LIMITS, now)) {
       found.push({
-        key: `ask:${agent.id}:${ask.id}`,
+        keys: [`ask:${agent.id}:${ask.id}`],
         text: `${names.get(agent.id) ?? 'An agent'} needs you: ${ask.what}`,
         isStop: false,
-        clashing: [],
       })
     }
   }
@@ -539,45 +638,52 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
         .join(' + ')
 
       found.push({
-        key: problem.key,
+        // Every other problem's key says which occurrence it is (see checks.ts).
+        keys: problem.kind === 'clashing' ? pairsOf(problem.agentIds) : [problem.key],
         text: `${who}: ${KIND_WORDS[problem.kind]}, ${problem.evidence}`,
         isStop: problem.kind === 'stopped',
-        clashing: problem.kind === 'clashing' ? problem.agentIds : [],
       })
     }
   }
 
+  // News is whatever brings a key not told of before. Taken one by one, so
+  // that of two things with the same key in one look only the first is news.
   const known = new Set(memo.notified)
-  const fresh = found.filter(item => !known.has(item.key))
+  const added: string[] = []
+  const fresh: Notice[] = []
+
+  for (const notice of found) {
+    const unknown = notice.keys.filter(key => !known.has(key))
+
+    if (unknown.length > 0) {
+      fresh.push(notice)
+
+      for (const key of unknown) {
+        known.add(key)
+        added.push(key)
+      }
+    }
+  }
 
   if (fresh.length === 0) {
     return
   }
 
   // Agents that stop right after the person pressed Stop are no news to them.
-  // And a clash is news only when it brings in an agent not already known to
-  // be clashing: one pair on six files is still the one problem.
   const isOwnStop = now - stoppedAt < STOP_EXPLAINS_MS
-  const worth = fresh.filter(
-    item =>
-      !(item.isStop && isOwnStop) &&
-      (item.clashing.length === 0 || item.clashing.some(id => !known.has(`${CLASHING}${id}`))),
-  )
+  const worth = fresh.filter(notice => !(notice.isStop && isOwnStop))
 
   // Remembered before anything is shown, so nothing below can repeat one. A
   // key that is still on show is never dropped: dropped, it would be news
   // again at the next look.
-  const live = new Set(found.map(item => item.key))
-  const isKept = (key: string) =>
-    live.has(key) || (key.startsWith(CLASHING) && tracker.agents.has(key.slice(CLASHING.length)))
-  const added = fresh.flatMap(item => [item.key, ...item.clashing.map(id => `${CLASHING}${id}`)])
+  const live = new Set(found.flatMap(notice => notice.keys))
 
   memo = {
     ...memo,
     notified: [
-      ...memo.notified.filter(key => !isKept(key)).slice(-OLD_KEYS_KEPT),
-      ...memo.notified.filter(isKept),
-      ...added.filter(key => !known.has(key)),
+      ...memo.notified.filter(key => !live.has(key)).slice(-OLD_KEYS_KEPT),
+      ...memo.notified.filter(key => live.has(key)),
+      ...added,
     ],
   }
 
@@ -592,7 +698,7 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
     const more = worth.length > 3 ? ` (+${worth.length - 3} more)` : ''
 
     // Not awaited: the person's own notification hooks run first and may be slow.
-    void announce($, clean(`${worth.slice(0, 3).map(item => item.text).join(' | ')}${more}`, 400))
+    void announce($, clean(`${worth.slice(0, 3).map(notice => notice.text).join(' | ')}${more}`, 400))
   }
 }
 
@@ -675,21 +781,16 @@ async function write(
   // Deciding costs nothing and calls nothing. It is guarded all the same:
   // this runs unawaited, where a throw would have nowhere to go.
   try {
-    const active = activeCount(tracker)
-
-    if (active > 0) {
-      isFinalOwed = true
-    }
-
     signature = swarmSignature({ agents, problems, limits: LIMITS, now })
 
     const decision = decideWrite({
       now,
       lastWriteAt,
-      // A change since the last brief, and not the very state a call just failed on.
-      isDirty: signature !== writtenFor() && signature !== failedFor,
-      activeCount: active,
-      isFinalOwed,
+      // Something changed since the last brief, or a finished agent is still
+      // to be told of. And not the very state a call just failed on.
+      isDirty: (signature !== writtenFor() || owedNow(agents) > 0) && signature !== failedFor,
+      activeCount: activeCount(tracker),
+      isFinalOwed: isFinalOwed(),
       isPaneOpen,
       limits: LIMITS,
     })
@@ -698,15 +799,19 @@ async function write(
       return
     }
 
-    if (decision === 'final') {
+    if (decision === 'final' && tracker.swarmEndedAt !== null) {
       // The one final brief for this swarm, whatever becomes of it.
-      isFinalOwed = false
+      memo = { ...memo, finalFor: tracker.swarmEndedAt }
     }
   } catch (error) {
     report($, 'deciding on the written part', error)
 
     return
   }
+
+  writeNumber += 1
+
+  const mine = writeNumber
 
   isWriting = true
   writingSince = ticks
@@ -716,24 +821,31 @@ async function write(
     const names = nameAgents(agents)
     const ids = new Map([...names].map(([id, name]) => [name, id] as const))
     const latest = await readLatest($, agents)
-    const picked = pickChanges({ agents, names, sent, latest, limits: LIMITS, now })
+    const picked = pickChanges({ agents, names, sent, latest, limits: LIMITS, now, since: memo.since })
     const brief = buildBrief({ agents, swarm: tracker.swarm, problems, memo, limits: LIMITS, now })
-    // The newest of what finished, few enough that a finding for each fits in one reply.
-    const finished = agents
-      .filter(agent => agent.state === 'completed' && agent.endedAt !== undefined && agent.endedAt >= memo.since)
-      .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
+    // What the brief lists as finished since the person last looked.
+    const news = agents.filter(agent => {
+      const at = finishedAt(agent)
+
+      return at !== undefined && at >= memo.since && agent.state !== 'failed' && agent.state !== 'killed'
+    })
+    const newsIds = new Set(news.map(agent => agent.id))
+    // Named to the model: only the ones it has been told the result of, now or
+    // before. Asked about one it knows nothing of, it can only say "unclear".
+    // The newest, few enough that a finding for each fits in one reply.
+    const finished = news
+      .filter(agent => picked.prints[agent.id] !== undefined || sent[agent.id] === fingerprint(agent, ''))
+      .sort((a, b) => (finishedAt(b) ?? 0) - (finishedAt(a) ?? 0))
       .slice(0, MAX_FINISHED_SENT)
     const finishedIds = new Set(finished.map(agent => agent.id))
-    // The model starts from its earlier findings for the agents still listed.
+    const only = (findings: Written['findings'], keep: (id: string) => boolean) =>
+      findings
+        .map(finding => ({ ...finding, agentIds: finding.agentIds.filter(keep) }))
+        .filter(finding => finding.agentIds.length > 0)
+    // The findings that still stand, and the ones among them the model starts from.
+    const earlier = only(memo.written?.findings ?? [], id => newsIds.has(id))
     const previous =
-      memo.written === null
-        ? null
-        : {
-            ...memo.written,
-            findings: memo.written.findings
-              .map(finding => ({ ...finding, agentIds: finding.agentIds.filter(id => finishedIds.has(id)) }))
-              .filter(finding => finding.agentIds.length > 0),
-          }
+      memo.written === null ? null : { ...memo.written, findings: only(earlier, id => finishedIds.has(id)) }
     const request = buildRequest({
       counts: brief.counts,
       needs: brief.needs,
@@ -757,23 +869,30 @@ async function write(
     const at = nowMs()
     const parsed = answer.isAnswered ? parseReply(answer.text, ids) : null
 
+    // Counted whatever becomes of it: the tokens were spent.
     memo = { ...memo, tokens: addUsage(memo.tokens, answer.usage) }
 
-    if (parsed !== null) {
-      // A finding the model left out this time still stands for a finished agent.
+    if (mine !== writeNumber) {
+      // Given up on, and a newer call has been made since: this one is old news.
+    } else if (parsed !== null) {
+      // A finding the model left out this time still stands, except for an
+      // agent it was just told of anew: that finding was about an older answer.
       const covered = new Set(parsed.findings.flatMap(finding => finding.agentIds))
-      const kept = (previous?.findings ?? [])
-        .map(finding => ({ ...finding, agentIds: finding.agentIds.filter(id => !covered.has(id)) }))
-        .filter(finding => finding.agentIds.length > 0)
+      const kept = only(earlier, id => !covered.has(id) && picked.prints[id] === undefined)
 
+      sent = { ...sent, ...picked.prints }
       memo = {
         ...memo,
-        written: { at, read: parsed.read, findings: [...parsed.findings, ...kept] },
+        written: {
+          at,
+          read: parsed.read,
+          findings: [...parsed.findings, ...kept].slice(0, MAX_FINDINGS_HELD),
+          counts: brief.counts,
+        },
         writtenFor: signature,
         writeError: null,
       }
       failedFor = ''
-      sent = { ...sent, ...picked.prints }
     } else {
       memo = { ...memo, writeError: { at, why: whyFailed(answer) } }
       // Not asked again until something else changes: the same request would fail the same way.
@@ -781,12 +900,20 @@ async function write(
     }
   } catch (error) {
     // The engine refused to send it (a blocked model, say), or another mod did.
-    memo = { ...memo, writeError: { at: nowMs(), why: 'the request was refused' } }
-    failedFor = signature
+    if (mine === writeNumber) {
+      memo = { ...memo, writeError: { at: nowMs(), why: 'the request was refused' } }
+      failedFor = signature
+    }
+
     report($, 'the written part', error)
   } finally {
-    isWriting = false
+    if (mine === writeNumber) {
+      isWriting = false
+    }
+
     forgetGone()
+    // What the model was told goes where a reload finds it.
+    memo = { ...memo, told: { ...sent } }
   }
 
   try {
@@ -855,39 +982,59 @@ function namesOf(agents: Agent[]): string {
   return all.length === 0 ? 'none yet' : quote(listNames(all, 8))
 }
 
-async function openBrief($: EngineInterface): Promise<string> {
-  // First, while this still answers the person's own command: asked for, the
-  // pane is placed at any width.
-  const opened = await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
-
-  openedForSwarm = tracker.swarm
+async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<string> {
   // Always: a timer the engine ended would otherwise never start again.
   arm($)
 
+  // First, while this still answers the person's own command: asked for, the
+  // pane is placed at any width. A schedule, another mod or another session
+  // that runs the command gets the brief as text alone: it opens nothing, and
+  // it moves no mark, since the person has not looked.
+  const opened = isFromPerson
+    ? await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
+    : { isPlaced: false as const }
+
+  if (isFromPerson && activeCount(tracker) > 0) {
+    // Opened for this swarm, so closing it closes it for good. An empty pane
+    // opened before any swarm does not use up the next one's own opening.
+    openedForSwarm = tracker.swarm
+  }
+
+  await lookBriefly($)
+
+  // Marked after the look and not before it, and one tick past it: what that
+  // look only now found out about is on show below, so it is old news at the
+  // next /swarm.
   const now = await syncClock($)
 
-  // What finished since the previous look shows now, and this look is the
-  // mark the next one starts from.
-  memo = { ...memo, since: memo.lookedAt === 0 ? now : memo.lookedAt, lookedAt: now }
-  await saveMemo($)
-
-  isListDue = true
-  await look($, false)
+  if (isFromPerson) {
+    // What finished since the previous look shows now, and this look is the
+    // mark the next one starts from.
+    memo = { ...memo, since: memo.lookedAt === 0 ? now : memo.lookedAt, lookedAt: now + 1 }
+    await saveMemo($)
+  }
 
   const agents = allAgents()
-  const brief = await publish($, agents, findProblems(agents, LIMITS, now), now)
+  const problems = findProblems(agents, LIMITS, now)
+  const brief = await publish($, agents, problems, now)
 
   if (!brief.hasAgents) {
     return 'No subagents yet. The brief fills in when agents start.'
   }
 
-  // The counts are the mod's own words. The whole brief holds the agents' too.
-  return opened.isPlaced ? brief.counts : block(briefText(brief))
+  if (opened.isPlaced && brief.moreNeeds + brief.moreProblems + brief.moreSince === 0) {
+    // The counts are the mod's own words. The pane beside them holds the rest.
+    return brief.counts
+  }
+
+  // No pane, or more than it had room for: the whole brief, in the answer.
+  return block(
+    briefText(buildBrief({ agents, swarm: tracker.swarm, problems, memo, limits: LIMITS, now, maxLines: FULL_LINES })),
+  )
 }
 
 async function showAgent($: EngineInterface, query: string): Promise<string> {
-  isListDue = true
-  await look($, false)
+  await lookBriefly($)
 
   const now = nowMs()
   const agents = allAgents()
@@ -907,16 +1054,13 @@ async function showAgent($: EngineInterface, query: string): Promise<string> {
     return `No agent matches ${quote(query)}.`
   }
 
-  const latest = (await readLatest($, [agent]))[agent.id] ?? null
-  const finding = memo.written?.findings.find(entry => entry.agentIds.includes(agent.id))?.text ?? null
-
   return block(
     agentCard({
       agent,
       name: found.name,
       problems: findProblems(agents, LIMITS, now),
-      finding,
-      latest,
+      finding: findingFor(agent, memo),
+      latest: (await readLatest($, [agent]))[agent.id] ?? null,
       limits: LIMITS,
       now,
     }),
@@ -930,8 +1074,7 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
     return 'Nothing was sent: /swarm ask only sends what you type yourself.'
   }
 
-  isListDue = true
-  await look($, false)
+  await lookBriefly($)
 
   const agents = allAgents()
   const found = splitAsk(rest, named(agents))
@@ -967,7 +1110,8 @@ async function caughtUp($: EngineInterface): Promise<void> {
   try {
     const now = await syncClock($)
 
-    memo = { ...memo, since: now, lookedAt: now }
+    // One tick on, so that nothing on show at this very moment stays.
+    memo = { ...memo, since: now + 1, lookedAt: now + 1 }
     await saveMemo($)
 
     const agents = allAgents()
@@ -1018,11 +1162,12 @@ export const register: Register = on => {
   on('command.run', { command: 'swarm' }, async ($, e) => {
     try {
       const command = parseCommand(e.args)
+      const isFromPerson = FROM_THE_PERSON.has(e.origin.kind)
       const text =
         command.kind === 'open'
-          ? await openBrief($)
+          ? await openBrief($, isFromPerson)
           : command.kind === 'ask'
-            ? await askAgent($, command.rest, FROM_THE_PERSON.has(e.origin.kind))
+            ? await askAgent($, command.rest, isFromPerson)
             : await showAgent($, command.query)
 
       // For the person alone: where the engine allows, the model is not sent it.

@@ -8,6 +8,7 @@ import {
   buildRequest,
   decideWrite,
   fingerprint,
+  owedCount,
   parseReply,
   pickChanges,
   REPLY_SCHEMA,
@@ -68,7 +69,7 @@ function ended(over: Partial<Agent> = {}): Agent {
 const CALL: Call = {
   id: 'call-9',
   tool: 'Bash',
-  sig: 'Bash {"command":"npm test"}',
+  sig: 'Bash "npm test"',
   summary: 'npm test',
   startedAt: 2000,
   endedAt: 2500,
@@ -200,6 +201,21 @@ describe('swarmSignature', () => {
     expect(signature([busy, second])).toBe(signature([first, second]))
   })
 
+  test('changes when an agent that was woken finishes a second time', () => {
+    const once = signature([ended({ id: 'a1', endedAt: 5000 })])
+    const again = signature([ended({ id: 'a1', endedAt: 45_000 })])
+
+    // Back in the same state, but it has something new to say.
+    expect(again).not.toBe(once)
+  })
+
+  test('changes when a teammate finishes a turn and rests, and again when it is back at work', () => {
+    const resting = agent({ id: 'a1', state: 'idle', turnEndedAt: 5000 })
+
+    expect(signature([resting])).not.toBe(signature([first]))
+    expect(signature([agent({ id: 'a1', state: 'running' })])).toBe(signature([first]))
+  })
+
   test('does not change when its label or its state while active changes', () => {
     expect(signature([agent({ id: 'a1', label: 'Reading auth.ts' })])).toBe(signature([first]))
     expect(signature([agent({ id: 'a1', label: 'Running the tests' })])).toBe(signature([first]))
@@ -285,6 +301,7 @@ function pick(
     latest?: Record<string, string>
     limits?: Limits
     now?: number
+    since?: number
   } = {},
 ): { changes: Change[]; prints: Record<string, string>; skipped: number } {
   return pickChanges({
@@ -294,6 +311,8 @@ function pick(
     latest: over.latest ?? {},
     limits: over.limits ?? LIMITS,
     now: over.now ?? NOW,
+    // The person has not looked since any of the test agents finished.
+    since: over.since ?? 0,
   })
 }
 
@@ -308,12 +327,26 @@ describe('fingerprint', () => {
     expect(fingerprint(agent(), 'Reading auth.ts')).toBe(fingerprint(agent(), 'Reading auth.ts'))
   })
 
-  test('changes with the state, the latest message and the final answer', () => {
+  test('for an agent at work it changes with the latest message', () => {
     const print = fingerprint(agent(), 'Reading auth.ts')
 
     expect(fingerprint(agent({ state: 'completed' }), 'Reading auth.ts')).not.toBe(print)
     expect(fingerprint(agent(), 'Found the bug')).not.toBe(print)
-    expect(fingerprint(agent({ answer: 'Fixed the login bug.' }), 'Reading auth.ts')).not.toBe(print)
+  })
+
+  test('for one that has finished it changes with the answer, and with nothing a reload forgets', () => {
+    const print = fingerprint(ended(), 'Reading auth.ts')
+
+    expect(fingerprint(ended({ answer: 'Fixed the logout bug.' }), 'Reading auth.ts')).not.toBe(print)
+    // The latest message and the label live in memory alone.
+    expect(fingerprint(ended({ label: 'Running the tests' }), '')).toBe(print)
+  })
+
+  test('is the same for an answer that was cut short to be stored', () => {
+    const answer = 'Found it. '.repeat(400)
+    const cut = `${answer.slice(0, 599)}\u2026`
+
+    expect(fingerprint(ended({ answer: cut }), '')).toBe(fingerprint(ended({ answer }), ''))
   })
 
   test('tells apart the ways an agent can end', () => {
@@ -336,6 +369,47 @@ describe('fingerprint', () => {
     const busy = agent({ recent: [CALL], lastActivityAt: 9000, tokenCount: 42_000, label: 'Running the tests' })
 
     expect(fingerprint(busy, 'Reading auth.ts')).toBe(fingerprint(agent(), 'Reading auth.ts'))
+  })
+})
+
+describe('owedCount', () => {
+  function owed(agents: Agent[], sent: Record<string, string> = {}, since = 0, limits = LIMITS): number {
+    return owedCount({ agents, sent, since, limits })
+  }
+
+  test('counts the finished agents the model has not been told of as they are now', () => {
+    const told = ended({ id: 'a1' })
+    const changed = ended({ id: 'a2', answer: 'A newer answer.' })
+    const never = ended({ id: 'a3', state: 'failed' })
+    const sent = { a1: fingerprint(told, ''), a2: fingerprint(ended({ id: 'a2' }), '') }
+
+    expect(owed([told, changed, never, agent({ id: 'a4' })], sent)).toBe(2)
+    expect(owed([told], sent)).toBe(0)
+  })
+
+  test('a teammate that rests after a turn is owed, and one at work is not', () => {
+    expect(owed([agent({ state: 'idle', turnEndedAt: 5000, answer: 'Ported.' })])).toBe(1)
+    expect(owed([agent({ state: 'running' })])).toBe(0)
+  })
+
+  test('nothing is owed that the brief can no longer show, or that no call could take', () => {
+    expect(owed([ended({ endedAt: 5000 })], {}, 5001)).toBe(0)
+    expect(owed([ended({ endedAt: 5000 })], {}, 5000)).toBe(1)
+    expect(owed([ended()], {}, 0, { ...LIMITS, maxAgentsPerWrite: 0 })).toBe(0)
+  })
+
+  test('what the cap left out stays owed until a later call takes it', () => {
+    const agents = Array.from({ length: 20 }, (_, i) => ended({ id: `a${i}`, name: `scan-${i}`, endedAt: 5000 + i }))
+    const first = pick(agents)
+
+    expect(first.changes).toHaveLength(12)
+    expect(first.skipped).toBe(8)
+    expect(owed(agents, first.prints)).toBe(8)
+
+    const second = pick(agents, { sent: first.prints })
+
+    expect(second.changes).toHaveLength(8)
+    expect(owed(agents, { ...first.prints, ...second.prints })).toBe(0)
   })
 })
 
@@ -558,10 +632,23 @@ describe('pickChanges', () => {
     expect(only(agent({ name: 'scout', state: 'killed', endedAt: 5000 }))?.status).toBe('stopped early')
   })
 
-  test('every active state reads as working', () => {
-    for (const state of ['pending', 'running', 'waiting', 'idle'] as const) {
+  test('every active state reads as working, and a teammate at rest as what it is', () => {
+    for (const state of ['pending', 'running', 'waiting'] as const) {
       expect(only(agent({ name: 'scout', state }))?.status).toBe('working')
     }
+
+    const resting = only(agent({ name: 'mate', state: 'idle', turnEndedAt: 5000, answer: 'The parser is ported.' }))
+
+    expect(resting?.status).toBe('finished a turn, idle until it is sent more work')
+    expect(resting?.final_result).toBe('The parser is ported.')
+  })
+
+  test('an agent that finished before the person last looked is not described', () => {
+    const agents = [ended({ id: 'a1', name: 'before', endedAt: 5000 }), ended({ id: 'a2', name: 'after', endedAt: 9000 })]
+    const picked = pick(agents, { since: 6000 })
+
+    expect(picked.changes.map(change => change.agent)).toEqual(['after'])
+    expect(picked.skipped).toBe(0)
   })
 
   test('an ask counts as waiting on the user only once it is old enough', () => {

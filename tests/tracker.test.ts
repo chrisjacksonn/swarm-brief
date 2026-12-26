@@ -14,6 +14,7 @@ import {
   noteCallStart,
   noteSpawn,
   noteTurnEnd,
+  skipTime,
   swarmAgents,
   syncList,
 } from '../hooks/tracker'
@@ -147,7 +148,7 @@ describe('noteSpawn', () => {
       isWorkflow: false,
       state: 'running',
       startedAt: T0,
-      metAt: T0,
+      // No `metAt`: it was heard from its first moment.
       lastActivityAt: T0,
       tokenCount: 0,
       running: [],
@@ -157,6 +158,24 @@ describe('noteSpawn', () => {
       swarm: 1,
     })
     expect(activeCount(t)).toBe(1)
+  })
+
+  test('an agent the list showed just before its spawn was heard counts as heard from the start', () => {
+    const t = synced(listed())
+
+    expect(agentOf(t).metAt).toBe(T0)
+
+    noteSpawn(t, spawn(), LIMITS, T0 + SECOND)
+
+    expect(Object.keys(agentOf(t))).not.toContain('metAt')
+  })
+
+  test('a resume does not count as hearing an agent from the start', () => {
+    const t = synced(listed())
+
+    noteSpawn(t, spawn({ isResume: true, prompt: '', description: '' }), LIMITS, T0 + SECOND)
+
+    expect(agentOf(t).metAt).toBe(T0)
   })
 
   test('leaves out what the spawn does not tell', () => {
@@ -252,7 +271,7 @@ describe('tool calls', () => {
     const started = {
       id: 'call-1',
       tool: 'Bash',
-      sig: 'Bash {"command":"npm test"}',
+      sig: 'Bash "npm test"',
       summary: 'npm test',
       startedAt: T0 + SECOND,
     }
@@ -332,7 +351,7 @@ describe('tool calls', () => {
     expect(recent[59]?.id).toBe('call-75')
   })
 
-  test('a call proves an agent that had ended alive again, and its answer stays', () => {
+  test('a call proves an agent that had ended alive again, on a turn that has no answer yet', () => {
     const t = spawned()
 
     noteTurnEnd(t, 'a1', { answer: 'First pass done.', reason: 'answer' }, T0 + MINUTE)
@@ -345,9 +364,11 @@ describe('tool calls', () => {
 
     expect(agent.state).toBe('running')
     expect(agent.running).toHaveLength(1)
-    expect(agent.answer).toBe('First pass done.')
-    expect(Object.keys(agent)).not.toContain('endedAt')
-    expect(Object.keys(agent)).not.toContain('endReason')
+
+    for (const key of ['answer', 'endedAt', 'endReason', 'turnEndedAt']) {
+      expect(Object.keys(agent)).not.toContain(key)
+    }
+
     expect(t.swarmEndedAt).toBeNull()
   })
 })
@@ -847,6 +868,153 @@ describe('syncList', () => {
     expect(Object.keys(agent)).not.toContain('answer')
     expect(t.swarmEndedAt).toBeNull()
   })
+
+  test('a list that lags behind an end that was just heard does not cost the agent its answer', () => {
+    const t = spawned()
+
+    // It ends before any list has shown it, and the first list still has it running.
+    noteTurnEnd(t, 'a1', DONE, T0 + 3 * SECOND)
+    syncList(t, [listed({ lastRequestAt: T0 + SECOND })], LIMITS, T0 + 5 * SECOND)
+
+    expect(agentOf(t).state).toBe('running')
+    expect(agentOf(t).answer).toBe('All done.')
+
+    syncList(t, [listed({ status: 'completed', lastRequestAt: T0 + SECOND })], LIMITS, T0 + 10 * SECOND)
+
+    expect(agentOf(t).state).toBe('completed')
+    expect(agentOf(t).answer).toBe('All done.')
+  })
+})
+
+describe('turns', () => {
+  test('an agent that carries on after waiting ten minutes on its helpers is active now', () => {
+    const t = spawned()
+
+    syncList(t, [listed({ tokenCount: 900, lastRequestAt: T0 + MINUTE })], LIMITS, T0 + MINUTE)
+    noteTurnEnd(t, 'a1', { answer: 'Waiting for two helpers.', reason: 'answer' }, T0 + 2 * MINUTE)
+    syncList(t, [listed({ status: 'waiting', tokenCount: 900 })], LIMITS, T0 + 3 * MINUTE)
+
+    expect(agentOf(t).answer).toBe('Waiting for two helpers.')
+
+    // Woken: the list says so before any new request or token count does.
+    syncList(t, [listed({ status: 'running', tokenCount: 900 })], LIMITS, T0 + 13 * MINUTE)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + 13 * MINUTE)
+
+    for (const key of ['answer', 'endReason', 'turnEndedAt']) {
+      expect(Object.keys(agentOf(t))).not.toContain(key)
+    }
+  })
+
+  test('a request sent after a turn ended belongs to the next turn, even if no rest was seen', () => {
+    const t = synced(listed())
+
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+    syncList(t, [listed({ lastRequestAt: T0 + MINUTE + 2 * SECOND })], LIMITS, T0 + MINUTE + 5 * SECOND)
+
+    expect(agentOf(t).state).toBe('running')
+    expect(Object.keys(agentOf(t))).not.toContain('answer')
+  })
+
+  test('an agent that vanishes in the middle of a later turn is forgotten, not finished with an old answer', () => {
+    const t = synced(listed())
+
+    noteTurnEnd(t, 'a1', { answer: 'turn one answer', reason: 'answer' }, T0 + MINUTE)
+    syncList(t, [listed({ status: 'idle' })], LIMITS, T0 + MINUTE + SECOND)
+    syncList(t, [listed({ status: 'running' })], LIMITS, T0 + 5 * MINUTE)
+    // A cleared conversation: the list is empty from one look to the next.
+    syncList(t, [], LIMITS, T0 + 6 * MINUTE)
+
+    expect(t.agents.size).toBe(0)
+  })
+
+  test('a teammate that rests is not at work, and its swarm is over until it is woken', () => {
+    const t = synced(listed(), listed({ id: 'a2' }))
+
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+    noteTurnEnd(t, 'a2', DONE, T0 + MINUTE)
+    syncList(t, [listed({ status: 'idle' }), listed({ id: 'a2', status: 'idle' })], LIMITS, T0 + 2 * MINUTE)
+
+    expect(activeCount(t)).toBe(0)
+    expect(t.swarmEndedAt).toBe(T0 + 2 * MINUTE)
+    expect(agentOf(t).turnEndedAt).toBe(T0 + MINUTE)
+    expect(agentOf(t).answer).toBe('All done.')
+
+    syncList(t, [listed({ status: 'running' }), listed({ id: 'a2', status: 'idle' })], LIMITS, T0 + 3 * MINUTE)
+
+    expect(activeCount(t)).toBe(1)
+    expect(t.swarmEndedAt).toBeNull()
+  })
+
+  test('a teammate that is dismissed while it rests finished when its last turn did', () => {
+    const t = synced(listed(), listed({ id: 'a2' }))
+
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+    noteTurnEnd(t, 'a2', DONE, T0 + MINUTE)
+    syncList(t, [listed({ status: 'idle' }), listed({ id: 'a2', status: 'idle' })], LIMITS, T0 + 2 * MINUTE)
+    // Ten minutes later one is shown as completed and the other is simply gone.
+    syncList(t, [listed({ status: 'completed' })], LIMITS, T0 + 12 * MINUTE)
+
+    expect(agentOf(t, 'a1').endedAt).toBe(T0 + MINUTE)
+    expect(agentOf(t, 'a2').state).toBe('completed')
+    expect(agentOf(t, 'a2').endedAt).toBe(T0 + MINUTE)
+  })
+
+  test('a rest nobody heard begin starts at the look that sees it', () => {
+    const t = synced(listed({ isUnseen: true }))
+
+    syncList(t, [listed({ status: 'idle', isUnseen: true })], LIMITS, T0 + 5 * MINUTE)
+
+    expect(agentOf(t).isUnseen).toBe(true)
+    expect(agentOf(t).turnEndedAt).toBe(T0 + 5 * MINUTE)
+
+    syncList(t, [listed({ status: 'idle' })], LIMITS, T0 + 6 * MINUTE)
+
+    expect(Object.keys(agentOf(t))).not.toContain('isUnseen')
+    expect(agentOf(t).turnEndedAt).toBe(T0 + 5 * MINUTE)
+  })
+})
+
+describe('skipTime', () => {
+  test('time in which nothing ran is not held against an agent that has not ended', () => {
+    const t = synced(listed(), listed({ id: 'done' }))
+
+    noteTurnEnd(t, 'done', DONE, T0 + SECOND)
+    syncList(t, [listed(), listed({ id: 'done', status: 'completed' })], LIMITS, T0 + 2 * SECOND)
+    noteAlive(t, 'a1', T0 + 10 * SECOND)
+
+    const before = agentOf(t, 'done').lastActivityAt
+
+    skipTime(t, HOUR, LIMITS, T0 + HOUR + 15 * SECOND)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + HOUR + 10 * SECOND)
+    expect(agentOf(t, 'done').lastActivityAt).toBe(before)
+  })
+
+  test('it never moves an agent into the future, and an odd gap changes nothing', () => {
+    const t = synced(listed())
+
+    noteAlive(t, 'a1', T0 + 10 * SECOND)
+    skipTime(t, HOUR, LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + MINUTE)
+
+    for (const gap of [0, -5 * MINUTE, Number.NaN]) {
+      skipTime(t, gap, LIMITS, T0 + 2 * HOUR)
+    }
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + MINUTE)
+  })
+
+  test('an agent that was stalled before the machine slept is still in the same stall', () => {
+    const t = synced(listed())
+
+    noteAlive(t, 'a1', T0 + SECOND)
+    // Quiet for seven minutes, and then the machine sleeps for an hour.
+    skipTime(t, HOUR, LIMITS, T0 + HOUR + 7 * MINUTE)
+
+    expect(agentOf(t).lastActivityAt).toBe(T0 + SECOND)
+  })
 })
 
 describe('noteTurnEnd', () => {
@@ -1030,24 +1198,29 @@ describe('swarms', () => {
     expect(activeCount(t)).toBe(0)
 
     noteSpawn(t, spawn({ agentId: 'b1' }), LIMITS, T0 + 2 * HOUR)
-    // An agent of swarm 1 that comes back to life is no part of swarm 2.
-    noteCallStart(t, 'a1', bash('npm test'), T0 + 2 * HOUR + SECOND)
 
-    expect(agentOf(t, 'a1').state).toBe('running')
     expect(activeCount(t)).toBe(1)
     expect(ids(swarmAgents(t))).toEqual(['b1'])
   })
 
-  test('an agent of an earlier swarm that is active again does not keep the current swarm on', () => {
+  test('an agent of an earlier swarm that is woken joins the current one, and keeps it on', () => {
     const t = afterOneSwarm()
 
     noteSpawn(t, spawn({ agentId: 'b1' }), LIMITS, T0 + 2 * HOUR)
+    // Left in its old swarm it would be at work while the counts say nobody is.
     noteCallStart(t, 'a1', bash('npm test'), T0 + 2 * HOUR + SECOND)
+
+    expect(t.swarm).toBe(2)
+    expect(agentOf(t, 'a1').swarm).toBe(2)
+    expect(activeCount(t)).toBe(2)
+
     noteTurnEnd(t, 'b1', DONE, T0 + 2 * HOUR + MINUTE)
 
-    expect(agentOf(t, 'a1').state).toBe('running')
-    expect(t.swarm).toBe(2)
-    expect(t.swarmEndedAt).toBe(T0 + 2 * HOUR + MINUTE)
+    expect(t.swarmEndedAt).toBeNull()
+
+    noteTurnEnd(t, 'a1', DONE, T0 + 2 * HOUR + 2 * MINUTE)
+
+    expect(t.swarmEndedAt).toBe(T0 + 2 * HOUR + 2 * MINUTE)
   })
 
   test('swarmAgents lists the current swarm in the order its agents started', () => {
@@ -1139,7 +1312,8 @@ describe('forgetting earlier swarms', () => {
     expect(t.agents.has('old-402')).toBe(false)
     expect(t.agents.has('old-296')).toBe(false)
     expect(t.agents.has('old-295')).toBe(true)
-    expect(ids(swarmAgents(t))).toEqual(['new'])
+    // The woken one counts in the current swarm again.
+    expect(ids(swarmAgents(t))).toEqual(['old-403', 'new'])
   })
 })
 
@@ -1154,10 +1328,21 @@ describe('describeCall', () => {
     expect(described).toEqual({
       id: 'c7',
       tool: 'Bash',
-      sig: 'Bash {"command":"npm test"}',
+      sig: 'Bash "npm test"',
       summary: 'npm test',
       startedAt: T0 + SECOND,
     })
+  })
+
+  test('a shell command is the same call whatever the model writes beside it', () => {
+    const sig = (input: Record<string, unknown>): string => describeCall(call('c1', 'Bash', input), '/repo', T0).sig
+    const command = 'npm test -- auth.spec.ts'
+
+    expect(sig({ command, description: 'Run the auth tests again' })).toBe(sig({ command, description: 'Run the auth tests' }))
+    expect(sig({ command, timeout: 120_000 })).toBe(sig({ command }))
+    expect(sig({ command: 'npm test -- api.spec.ts', description: 'Run the auth tests' })).not.toBe(sig({ command }))
+    // With no command to go by, the whole input tells calls apart.
+    expect(sig({ description: 'one' })).not.toBe(sig({ description: 'two' }))
   })
 
   test('the hand-back call reads as what it is, not as the report it carries', () => {
@@ -1196,11 +1381,11 @@ describe('describeCall', () => {
   })
 
   test('a sig of 300 characters is kept whole, and one more character gets it cut', () => {
-    const whole = `Bash {"command":"${'x'.repeat(281)}"}`
-    const cut = describeCall(bash('x'.repeat(282)), '/repo', T0).sig
+    const whole = `Bash "${'x'.repeat(293)}"`
+    const cut = describeCall(bash('x'.repeat(294)), '/repo', T0).sig
 
     expect(whole).toHaveLength(300)
-    expect(describeCall(bash('x'.repeat(281)), '/repo', T0).sig).toBe(whole)
+    expect(describeCall(bash('x'.repeat(293)), '/repo', T0).sig).toBe(whole)
     expect(cut).toHaveLength(209)
     expect(cut.slice(0, 201)).toBe(`${whole.slice(0, 200)}#`)
   })
