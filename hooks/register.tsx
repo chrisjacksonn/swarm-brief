@@ -84,6 +84,10 @@ const QUIET_LIST_EVERY = 6
 const STOP_EXPLAINS_MS = 15_000
 // After this many failed looks in a row the mod stops its own timer.
 const MAX_FAILURES = 5
+// A look or a written part still unfinished after this many ticks of the timer
+// (three minutes' worth) is given up on, so one call that never answers
+// cannot stop the mod for good.
+const GIVE_UP_TICKS = Math.ceil(180 / LIMITS.tickSeconds)
 
 const EMPTY_BRIEF: Brief = {
   hasAgents: false,
@@ -137,7 +141,9 @@ let clockAt = 0
 let perfAt = 0
 
 let timer: { cancel: () => void } | undefined
+let ticks = 0
 let looking: Promise<void> | undefined
+let lookingSince = 0
 let quietLooks = 0
 let failures = 0
 let isListDue = true
@@ -153,6 +159,7 @@ let stoppedAt = 0
 
 // The written part
 let isWriting = false
+let writingSince = 0
 let isFinalOwed = false
 let lastWriteAt = 0
 // A swarm in which nothing has happened yet. The written part starts out as
@@ -317,11 +324,21 @@ async function publish($: EngineInterface, agents: Agent[], problems: Problem[],
 // ---------------------------------------------------------------------------
 
 function look($: EngineInterface, mayWrite: boolean): Promise<void> {
-  looking ??= lookOnce($, mayWrite).finally(() => {
-    looking = undefined
+  // One look at a time: a second caller waits on the one under way.
+  if (looking !== undefined && ticks - lookingSince < GIVE_UP_TICKS) {
+    return looking
+  }
+
+  const started: Promise<void> = lookOnce($, mayWrite).finally(() => {
+    if (looking === started) {
+      looking = undefined
+    }
   })
 
-  return looking
+  looking = started
+  lookingSince = ticks
+
+  return started
 }
 
 async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
@@ -380,6 +397,7 @@ function arm($: EngineInterface): void {
   timer?.cancel()
   failures = 0
   timer = $.clock.every(LIMITS.tickSeconds * 1000, () => {
+    ticks += 1
     void look($, true)
   })
 }
@@ -447,7 +465,10 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
 
   for (const problem of problems) {
     if (isNews(problem)) {
-      const who = problem.agentIds.map(id => names.get(id) ?? 'an agent').join(' + ')
+      const who = problem.agentIds
+        .map(id => names.get(id) ?? 'an agent')
+        .sort()
+        .join(' + ')
 
       found.push({
         key: problem.key,
@@ -519,7 +540,8 @@ async function readLatest($: EngineInterface, agents: Agent[]): Promise<Record<s
           const row = rows[i]
 
           if (row !== undefined && row.role === 'assistant' && row.text.trim() !== '') {
-            latestSeen[agent.id] = row.text
+            // Kept short: it is only ever sent or shown cut to a few hundred characters.
+            latestSeen[agent.id] = row.text.slice(0, 2000)
 
             return
           }
@@ -540,7 +562,7 @@ async function write(
   isPaneOpen: boolean,
   now: number,
 ): Promise<void> {
-  if (isWriting) {
+  if (isWriting && ticks - writingSince < GIVE_UP_TICKS) {
     return
   }
 
@@ -582,6 +604,7 @@ async function write(
   }
 
   isWriting = true
+  writingSince = ticks
   lastWriteAt = now
 
   try {
@@ -653,6 +676,7 @@ async function write(
     report($, 'the written part', error)
   } finally {
     isWriting = false
+    forgetGone()
   }
 
   try {
@@ -660,6 +684,17 @@ async function write(
     await publish($, allAgents(), findProblems(allAgents(), LIMITS, nowMs()), nowMs())
   } catch (error) {
     report($, 'showing the written part', error)
+  }
+}
+
+/** Drops what was kept for agents the tracker no longer holds, so nothing grows for ever. */
+function forgetGone(): void {
+  for (const kept of [sent, tokensAtLastRead, latestSeen]) {
+    for (const id of Object.keys(kept)) {
+      if (!tracker.agents.has(id)) {
+        delete kept[id]
+      }
+    }
   }
 }
 

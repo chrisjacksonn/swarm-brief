@@ -66,6 +66,7 @@ function world(on: On) {
     pane: 'closed' as 'closed' | 'drawn' | 'undrawn',
     isNarrow: false,
     isEngineDown: false,
+    isEngineHung: false,
     opened: [] as string[],
     closed: [] as string[],
     notified: [] as string[],
@@ -82,9 +83,14 @@ function world(on: On) {
   on('command.register', () => ({ value: { command: 'swarm' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.stop', (_, e) => ({ isTurnRunning: e.isTurnRunning }))
-  on('agent.list', () => {
+  on('agent.list', async () => {
     if (w.isEngineDown) {
       throw new Error('the list is down')
+    }
+
+    if (w.isEngineHung) {
+      // A call that does not answer for a day.
+      await clock.sleep(24 * 60 * MINUTE)
     }
 
     return { value: w.agents }
@@ -961,6 +967,28 @@ describe('a reload of the mod', () => {
     await w.clock.advance(5 * SECOND)
 
     expect(await drawn($)).toMatch(/No subagents yet/)
+  })
+})
+
+describe('the mod keeps going', () => {
+  test('a call that never answers does not stop it for good', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await w.clock.advance(5 * SECOND)
+    w.isEngineHung = true
+    await spawn($, w, 'dep-scan')
+    await w.clock.advance(MINUTE)
+
+    // The look that asked for the list is still waiting, so nothing is shown yet,
+    // and the agent's own work goes on untouched meanwhile.
+    expect(await drawn($)).toMatch(/No subagents yet/)
+    expect(await bash($, 'dep-scan', 'ls')).toEqual({ result: { ran: 'ls' } })
+
+    w.isEngineHung = false
+    await w.clock.advance(4 * MINUTE)
+
+    expect(await drawn($)).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
   })
 })
 
