@@ -696,6 +696,43 @@ describe('read, stale note and footer', () => {
     expect(build({ isWrittenCurrent: false }).read).toBeNull()
   })
 
+  test('a read that says "on track" gives way while something needs the person or looks wrong', () => {
+    const agents = [asking('deployer', 'wants to run git push', 1), named('auth-tests'), named('busy')]
+    const problems = [problem('looping', ['auth-tests'], '`npm test` failed 4 times in a row')]
+    const fine = written([], 'On track: no agent needs you and none look wrong.')
+
+    expect(build({ agents, problems, memo: fine, isWrittenCurrent: false }).read).toBe(
+      'Off track: 1 thing needs you and 1 thing looks wrong.',
+    )
+    expect(build({ agents, memo: fine, isWrittenCurrent: false }).read).toBe('Off track: 1 thing needs you.')
+    // Even a current one: a small model can slip, and the sections above it say otherwise.
+    expect(build({ agents: agents.slice(1), problems, memo: fine }).read).toBe('Off track: 1 thing looks wrong.')
+  })
+
+  test('an old read that says "off track" gives way once nothing is wrong any more', () => {
+    const agents = [named('auth-tests')]
+    const bad = written([], 'Off track: auth-tests is looping.')
+    const problems = [problem('looping', ['auth-tests'], '`npm test` failed 4 times in a row')]
+
+    expect(build({ agents, memo: bad, isWrittenCurrent: false }).read).toBe(
+      'On track: nothing needs you or looks wrong.',
+    )
+    // While it is still wrong the model's words stand, with their age.
+    expect(build({ agents, problems, memo: bad, isWrittenCurrent: false }).read).toBe(
+      'Off track: auth-tests is looping. (written 1m ago)',
+    )
+    // A current one may speak of a failure the person has already looked past.
+    expect(build({ agents, memo: bad }).read).toBe('Off track: auth-tests is looping.')
+  })
+
+  test('a read that opens in another way is left as the model wrote it', () => {
+    const agents = [asking('deployer', 'wants to run git push', 1)]
+
+    expect(build({ agents, memo: written([], 'Mostly fine, one agent waits.') }).read).toBe(
+      'Mostly fine, one agent waits.',
+    )
+  })
+
   test('the stale note says how old the written part is, and why', () => {
     const writeError = { at: NOW - MINUTE, why: 'timed out after 45s' }
     const old = memo({ written: { at: NOW - 5 * MINUTE, read: 'On track.', findings: [] }, writeError })

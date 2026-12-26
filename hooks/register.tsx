@@ -468,6 +468,7 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
 
     if (unticked > SLEPT_MS) {
       skipTime(tracker, unticked, LIMITS, now)
+      isListDue = true
     }
 
     const isBusy = activeCount(tracker) > 0

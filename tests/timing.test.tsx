@@ -278,7 +278,6 @@ describe('/swarm as text', () => {
     const w = world(on, { pane: 'drawn' })
 
     w.reply = JSON.stringify({ read: 'On track: one is done, one works.', findings: [] })
-    w.failing = ['npm test']
     await start($)
     await spawn($, w, 'a')
     await spawn($, w, 'b')
@@ -286,14 +285,36 @@ describe('/swarm as text', () => {
     change(w, 'a', { status: 'completed' })
     await w.clock.advance(10 * SECOND)
     w.pane = 'closed'
+    // A start alone is worth no call, but the read did not count it in.
+    await spawn($, w, 'c')
+    await w.clock.advance(4 * MINUTE)
+    w.isNarrow = true
+
+    expect(await drawn($)).toMatch(/On track: one is done, one works\. \(written 4m ago\)/)
+    expect(await swarm($)).toMatch(/On track: one is done, one works\. \(written 4m ago\)/)
+  })
+
+  test('never says "on track" under something that looks wrong', async ($, on) => {
+    const w = world(on, { pane: 'drawn' })
+
+    w.reply = JSON.stringify({ read: 'On track: none look wrong.', findings: [] })
+    w.failing = ['npm test']
+    await start($)
+    await spawn($, w, 'a')
+    await spawn($, w, 'b')
+    await answer($, 'a', 'A done.')
+    change(w, 'a', { status: 'completed' })
+    await w.clock.advance(10 * SECOND)
 
     for (let i = 0; i < 3; i += 1) {
       await bash($, 'b', 'npm test')
     }
 
-    await w.clock.advance(4 * MINUTE)
-    w.isNarrow = true
+    // Too soon for another call of the model: the checks speak for themselves.
+    await w.clock.advance(10 * SECOND)
 
-    expect(await swarm($)).toMatch(/On track: one is done, one works\. \(written 4m ago\)/)
+    expect(w.prompts).toHaveLength(1)
+    expect(await drawn($)).toMatch(/Off track: 1 thing looks wrong\./)
+    expect(await drawn($)).not.toMatch(/On track/)
   })
 })

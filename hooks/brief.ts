@@ -36,6 +36,9 @@ const MAX_DETAIL = 200
 const NAMES_ROOM = 50
 // What the model writes for an agent whose data did not say what it found.
 const UNCLEAR = /^unclear[.!]?$/i
+// The two ways its read opens.
+const SAYS_ON = /^on track\b/i
+const SAYS_OFF = /^off track\b/i
 
 // What each kind of problem is called on screen.
 export const KIND_WORDS: Record<ProblemKind, string> = {
@@ -73,7 +76,7 @@ export function buildBrief(input: BriefInput): Brief {
     sinceTitle: since.shown.length > 0 ? `Since you last looked (${ago(now - memo.since)} ago)` : '',
     since: since.shown,
     moreSince: since.more,
-    read: readLine(memo, isCurrent, now),
+    read: readLine(memo, isCurrent, troubleWords(needs, wrong), now),
     stale: staleNote(memo, now),
     footer: footerLine(memo),
   }
@@ -115,8 +118,11 @@ export function headed(title: string, more: number): string {
   return more > 0 ? `${title} +${more} more` : title
 }
 
+/** The lines of a section that are shown, and how many more there are. */
+type Capped = { shown: Line[]; more: number }
+
 /** The first `max` lines, and how many more there are. */
-function cap(lines: readonly Line[], max: number): { shown: Line[]; more: number } {
+function cap(lines: readonly Line[], max: number): Capped {
   return { shown: lines.slice(0, max), more: Math.max(0, lines.length - max) }
 }
 
@@ -277,7 +283,7 @@ function sinceLines(
   names: Names,
   memo: Memo,
   max: number,
-): { shown: Line[]; more: number } {
+): Capped {
   const finished = new Map<string, Agent>()
 
   for (const agent of agents) {
@@ -367,12 +373,42 @@ function speaksFor(text: string, agent: Agent, memo: Memo): boolean {
   return !(UNCLEAR.test(text) && firstLine(agent.answer, 100) !== '')
 }
 
-/** The model's one-line read, or null when it wrote none. */
-function readLine(memo: Memo, isCurrent: boolean, now: number): string | null {
+/** What is wrong right now, in a few words, or '' when nothing is. */
+function troubleWords(needs: Capped, wrong: Capped): string {
+  const asks = needs.shown.length + needs.more
+  const problems = wrong.shown.length + wrong.more
+  const parts: string[] = []
+
+  if (asks > 0) {
+    parts.push(plural(asks, 'thing needs you', 'things need you'))
+  }
+
+  if (problems > 0) {
+    parts.push(plural(problems, 'thing looks wrong', 'things look wrong'))
+  }
+
+  return parts.join(' and ')
+}
+
+/**
+ * The one-line read, or null when the model wrote none. The model words it,
+ * but it is called once a minute at most, and the checks look every few
+ * seconds. So where its read says the opposite of what they see now, a plain
+ * line of their own stands in until the next one is written.
+ */
+function readLine(memo: Memo, isCurrent: boolean, trouble: string, now: number): string | null {
   const read = clean(memo.written?.read, 160)
 
   if (read === '' || memo.written === null) {
     return null
+  }
+
+  if (trouble !== '' && SAYS_ON.test(read)) {
+    return `Off track: ${trouble}.`
+  }
+
+  if (trouble === '' && !isCurrent && SAYS_OFF.test(read)) {
+    return 'On track: nothing needs you or looks wrong.'
   }
 
   // The swarm has moved on since: the read is shown with its age until the next one.
