@@ -202,16 +202,27 @@ for (const surface of SURFACES) {
         stale: null,
       }
 
-      stored(on, FULL)
+      let shown = FULL
 
-      const ui = await $.ui.mount({ ...PANE, surface })
-      // A line is one Text with the name as a Text inside it: the inner ones are not rows.
-      const texts = (await ui.findAll({ type: 'Text' })).filter(text => !/^[a-i]$/.test(text.text))
+      on('state.get', () => ({ value: { value: { shape: 'brief-1', value: shown }, version: 1 } }))
+
+      const rows = async () => {
+        const ui = await $.ui.mount({ ...PANE, surface })
+        // A line is one Text with the name as a Text inside it: the inner ones are not rows.
+        const texts = (await ui.findAll({ type: 'Text' })).filter(text => !/^[a-i]$/.test(text.text))
+
+        await ui.unmount()
+
+        return texts.length
+      }
 
       // The counts, three headers, nine lines, the read: fourteen. The last row holds the
       // footer beside the button, which makes fifteen.
-      expect(texts).toHaveLength(15)
-      await ui.unmount()
+      expect(await rows()).toBe(15)
+
+      shown = { ...FULL, stale: 'Written part is 3m old (last call failed: overloaded 529)' }
+
+      expect(await rows()).toBe(16)
     })
   })
 }

@@ -104,8 +104,10 @@ const MAX_FINISHED_SENT = 20
 const MAX_FINDINGS_HELD = 60
 // The lines per section when /swarm prints what the pane had no room for.
 const FULL_LINES = 40
-// The person's own typing: at the terminal, or from their phone over Remote Control.
-const FROM_THE_PERSON = new Set(['composer', 'bridge'])
+// The person's own typing: at the terminal, over Remote Control, or in an app
+// or script of theirs that runs Claude Code. Not another mod, a schedule, a
+// channel or another session, which can all run a command too.
+const FROM_THE_PERSON = new Set(['composer', 'bridge', 'sdk'])
 
 // With nothing running, the list of agents is read every sixth look only.
 const QUIET_LIST_EVERY = 6
@@ -523,6 +525,11 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
 
 /** A look for a command: waited for a moment only, since a command must answer whatever the engine does. */
 async function lookBriefly($: EngineInterface): Promise<void> {
+  if (timer === undefined) {
+    // The mod had paused itself. Any /swarm starts it again.
+    arm($)
+  }
+
   isListDue = true
 
   const patience = $.clock.sleep(COMMAND_WAITS_MS).catch(() => undefined)

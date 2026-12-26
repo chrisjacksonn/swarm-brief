@@ -1716,6 +1716,39 @@ describe('/swarm', () => {
     expect(w.messages).toEqual([])
   })
 
+  test('typed in an app that runs Claude Code, it opens the pane and sends like at the terminal', async ($, on) => {
+    const w = world(on)
+    const typed = { origin: { kind: 'sdk' }, presentation: TYPED.presentation } as const
+
+    await start($)
+    await spawn($, w, 'dep-scan', 'api-docs')
+    await $.command.run({ command: 'swarm', args: '', ...typed })
+    await $.command.run({ command: 'swarm', args: 'ask api-docs how far along are you?', ...typed })
+
+    expect(w.opened).toEqual(['swarm-brief'])
+    expect(w.messages.map(message => message.to)).toEqual([idOf('api-docs')])
+  })
+
+  test('any /swarm starts the mod again after it paused itself', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'dep-scan', 'api-docs')
+    // Every look fails for a while, so the mod stops its own timer.
+    w.isEngineDown = true
+    await w.clock.advance(5 * MINUTE)
+
+    expect(w.logs.some(text => text.includes('paused itself'))).toBe(true)
+
+    w.isEngineDown = false
+    await $.command.run({ command: 'swarm', args: 'api-docs', ...TYPED })
+    await answer($, 'dep-scan', 'Only lodash is outdated.')
+    finish(w, 'dep-scan')
+    await w.clock.advance(5 * SECOND)
+
+    expect(await drawn($)).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
+  })
+
   test('ask never finds an agent in the letters of an ordinary sentence', async ($, on) => {
     const w = world(on)
 
