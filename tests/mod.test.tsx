@@ -570,6 +570,30 @@ describe('the written part', () => {
     expect(w.prompts).toEqual([])
   })
 
+  test('agents merely starting is no reason to call the model', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'dep-scan', 'api-docs', 'lint-fixer', 'type-cleanup')
+    await w.clock.advance(5 * SECOND)
+
+    // The pane opened by itself, and all four are working with nothing to report yet.
+    expect(w.opened).toEqual(['swarm-brief'])
+    expect(await drawn($)).toMatch(/4 agents: 0 done, 4 working, 0 need you/)
+
+    await bash($, 'dep-scan', 'npm outdated')
+    await w.clock.advance(3 * MINUTE)
+
+    expect(w.prompts).toEqual([])
+
+    // The first agent to finish is the first thing worth a brief.
+    await answer($, 'dep-scan', 'Only lodash is outdated.')
+    finish(w, 'dep-scan')
+    await w.clock.advance(5 * SECOND)
+
+    expect(w.prompts).toHaveLength(1)
+  })
+
   test('one call for the whole swarm, at most once a minute, only on a real change', async ($, on) => {
     const w = world(on)
 

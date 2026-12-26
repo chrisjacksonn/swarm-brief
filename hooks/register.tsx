@@ -154,7 +154,10 @@ let stoppedAt = 0
 let isWriting = false
 let isFinalOwed = false
 let lastWriteAt = 0
-let writtenSignature = ''
+// What the swarm looked like when the model last wrote. It starts as a swarm
+// in which nothing has happened, so the first call waits for a real change.
+const NOTHING_YET = swarmSignature({ agents: [], problems: [], limits: LIMITS, now: 0 })
+let writtenSignature = NOTHING_YET
 let sent: Record<string, string> = {}
 let tokensAtLastRead: Record<string, number> = {}
 let latestSeen: Record<string, string> = {}
