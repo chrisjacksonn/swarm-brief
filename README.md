@@ -85,10 +85,3 @@ flowchart TD
 ```
 
 `register.tsx` is the only file that talks to Claude Code: it makes every call and passes data between the others. The rest, also in `hooks/`, are plain functions.
-
-## Tests
-
-```
-claude plugin test .
-claude plugin validate . --strict
-```
