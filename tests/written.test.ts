@@ -681,7 +681,7 @@ describe('pickChanges', () => {
 
     const resting = only(agent({ name: 'mate', state: 'idle', turnEndedAt: 5000, answer: 'The parser is ported.' }))
 
-    expect(resting?.status).toBe('finished a turn, idle until it is sent more work')
+    expect(resting?.status).toBe('done')
     expect(resting?.final_result).toBe('The parser is ported.')
   })
 

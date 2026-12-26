@@ -6,7 +6,7 @@
 
 import type { Agent, Call, Limits, Problem, ProblemKind } from '../types'
 
-import { isActive } from './agents'
+import { isActive, outcome } from './agents'
 import { ago, firstLine, hash, plural, shortPath } from './text'
 
 // The order problems are listed in: what is going wrong right now comes
@@ -259,9 +259,11 @@ function clash(path: string, holders: readonly Agent[]): Problem {
  * second time is a second problem.
  */
 export function ended(agent: Agent): Problem | null {
-  const when = agent.endedAt ?? 0
+  const how = outcome(agent)
+  // One that rests has not ended: its last turn has.
+  const when = agent.endedAt ?? agent.turnEndedAt ?? 0
 
-  if (agent.state === 'failed') {
+  if (how === 'failed') {
     return {
       key: `failed:${agent.id}:${when}`,
       kind: 'failed',
@@ -270,7 +272,7 @@ export function ended(agent: Agent): Problem | null {
     }
   }
 
-  if (agent.state === 'killed') {
+  if (how === 'stopped') {
     // One that fell silent and was given up on is the same problem it was as a
     // stall, and `when` is the moment it fell silent: it keeps that key.
     const isGivenUp = agent.endSeenAt !== undefined

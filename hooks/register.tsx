@@ -3,7 +3,7 @@ import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
 import type { Agent, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
 
-import { agentNames, finishedAt, isEnded, nameAgents, openAsks } from './agents'
+import { agentNames, finishedAt, isEnded, nameAgents, openAsks, outcome } from './agents'
 import { KIND_WORDS, briefText, buildBrief, findingFor } from './brief'
 import { findProblems } from './checks'
 import {
@@ -863,7 +863,7 @@ async function write(
     const news = agents.filter(agent => {
       const at = finishedAt(agent)
 
-      return at !== undefined && at >= memo.since && agent.state !== 'failed' && agent.state !== 'killed'
+      return at !== undefined && at >= memo.since && outcome(agent) === 'done'
     })
     const newsIds = new Set(news.map(agent => agent.id))
     // Named to the model: only the ones it has been told the result of, now or

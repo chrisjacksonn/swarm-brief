@@ -163,23 +163,13 @@ function taskOf(agent: Agent, max: number): string {
 }
 
 function statusOf(agent: Agent, limits: Limits, now: number): string {
-  if (agent.state === 'completed') {
-    return 'done'
-  }
-
-  if (agent.state === 'failed') {
-    return 'failed'
-  }
-
-  if (agent.state === 'killed') {
-    return 'stopped early'
-  }
-
   if (openAsks(agent, limits, now).length > 0) {
     return 'waiting on the user'
   }
 
-  return agent.state === 'idle' ? 'finished a turn, idle until it is sent more work' : 'working'
+  const how = outcome(agent)
+
+  return how === 'stopped' ? 'stopped early' : (how ?? 'working')
 }
 
 // ---------------------------------------------------------------------------

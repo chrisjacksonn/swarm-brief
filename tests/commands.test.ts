@@ -892,7 +892,12 @@ describe('agentCard', () => {
 
   test('the quiet states have their own words', () => {
     expect(card(agent({ state: 'waiting' }))[0]).toBe('api-docs (general-purpose): waiting on its own background work')
-    expect(card(agent({ state: 'idle' }))[0]).toBe('api-docs (general-purpose): idle')
+    expect(card(agent({ state: 'idle', turnEndedAt: NOW - 3 * MINUTE }))[0]).toBe(
+      'api-docs (general-purpose): done 3m ago, at rest until it is sent more work',
+    )
+    expect(card(agent({ state: 'idle', turnEndedAt: NOW - 3 * MINUTE, answer: 'Docs are written.' }))).toContain(
+      'Result: Docs are written.',
+    )
     expect(card(agent({ state: 'pending' }))[0]).toBe('api-docs (general-purpose): not started yet')
   })
 

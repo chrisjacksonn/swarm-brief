@@ -18,15 +18,23 @@ export function isActive(agent: Agent): boolean {
 }
 
 /**
- * How an agent that has finished something came out. A teammate that rests
- * after a turn and one that was dismissed later have both done their work.
+ * How an agent came out of the work it was given, or undefined while it is
+ * still at it. One that rests (`idle`: a teammate, or any agent that was given
+ * a name) has done that work too, unless its turn broke off on an error.
  */
-export function outcome(agent: Agent): 'done' | 'failed' | 'stopped' {
-  if (agent.state === 'failed') {
-    return 'failed'
+export function outcome(agent: Agent): 'done' | 'failed' | 'stopped' | undefined {
+  switch (agent.state) {
+    case 'completed':
+      return 'done'
+    case 'failed':
+      return 'failed'
+    case 'killed':
+      return 'stopped'
+    case 'idle':
+      return agent.endReason === 'error' || agent.endReason === 'refusal' ? 'failed' : 'done'
+    default:
+      return undefined
   }
-
-  return agent.state === 'killed' ? 'stopped' : 'done'
 }
 
 /**

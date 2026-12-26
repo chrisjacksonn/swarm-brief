@@ -371,7 +371,7 @@ describe('counts', () => {
     expect(pane).toMatch(/count:docs: finished/)
   })
 
-  test('a teammate resting between turns is idle: its result is listed, and the swarm is over', async ($, on) => {
+  test('a teammate that rests after its turn is done, until it is sent more work', async ($, on) => {
     const w = world(on)
     const mate = { kind: 'in_process_teammate' as const, type: 'teammate', model: 'test-model' }
 
@@ -385,7 +385,7 @@ describe('counts', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/3 agents: 0 done, 2 working, 0 need you, 1 idle/)
+    expect(pane).toMatch(/3 agents: 1 done, 2 working, 0 need you/)
     expect(pane).toMatch(/mate-a: The parser is ported\./)
 
     // Sent more work, it is working again, and what it said before is no longer news.

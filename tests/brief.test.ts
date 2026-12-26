@@ -142,16 +142,17 @@ describe('counts', () => {
     expect(build({ agents }).counts).toBe('24 agents: 15 done, 7 working, 2 need you')
   })
 
-  test('a teammate resting between turns is neither working nor done', () => {
+  test('an agent that rests after its turn has done its work, unless the turn broke off', () => {
     const agents = [
       finished('scout', 1),
-      named('mate-a', { state: 'idle' }),
+      named('mate-a', { state: 'idle', endReason: 'answer' }),
       named('mate-b', { state: 'idle' }),
-      asking('mate-c', 'wants to run git push', 2, { state: 'idle' }),
+      named('mate-c', { state: 'idle', endReason: 'error' }),
+      asking('mate-d', 'wants to run git push', 2, { state: 'idle' }),
     ]
 
-    // One that waits on the person needs them, whatever else it does.
-    expect(build({ agents }).counts).toBe('4 agents: 1 done, 0 working, 1 needs you, 2 idle')
+    // One that waits on the person needs them, whatever else can be said of it.
+    expect(build({ agents }).counts).toBe('5 agents: 3 done, 0 working, 1 needs you, 1 failed')
   })
 
   test('a swarm whose agents are all gone says so instead of counting to zero', () => {

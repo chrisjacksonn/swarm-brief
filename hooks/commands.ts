@@ -3,7 +3,7 @@
 
 import type { Agent, Limits, Problem, ProblemKind } from '../types'
 
-import { isEnded, openAsks } from './agents'
+import { isEnded, openAsks, outcome } from './agents'
 import { ago, clean, clip, firstLine } from './text'
 
 // ---------------------------------------------------------------------------
@@ -408,7 +408,7 @@ export function agentCard(input: {
     `${whoText(input.name, agent.type)}: ${stateWords(agent, input.limits, now)}`,
     `Task: ${taskText(agent)}`,
     callLine(agent, now),
-    isEnded(agent) ? resultLine(agent, input.finding) : latestLine(agent, input.latest),
+    outcome(agent) === undefined ? latestLine(agent, input.latest) : resultLine(agent, input.finding),
     checksLine(agent, input.problems),
   ].filter(line => line !== '')
 
@@ -447,8 +447,11 @@ function stateWords(agent: Agent, limits: Limits, now: number): string {
       return `working for ${ago(now - agent.startedAt)}`
     case 'waiting':
       return 'waiting on its own background work'
-    case 'idle':
-      return 'idle'
+    case 'idle': {
+      const since = agent.turnEndedAt === undefined ? '' : ` ${ago(now - agent.turnEndedAt)} ago`
+
+      return `${outcome(agent) === 'failed' ? 'failed' : 'done'}${since}, at rest until it is sent more work`
+    }
     case 'pending':
       return 'not started yet'
     case 'completed':

@@ -680,10 +680,24 @@ describe('ended', () => {
     expect(ended(agent({ state: 'killed' }))?.evidence).toBe('before it finished')
   })
 
-  test('completed and running agents are no problem, nor are waiting, idle or pending ones', () => {
-    for (const state of ['completed', 'running', 'waiting', 'idle', 'pending'] as const) {
+  test('completed and running agents are no problem, nor are waiting or pending ones', () => {
+    for (const state of ['completed', 'running', 'waiting', 'pending'] as const) {
       expect(ended(agent({ state, endReason: 'error', answer: 'It broke.' }))).toBeNull()
     }
+  })
+
+  test('an agent at rest has failed when its turn broke off on an error, and is fine otherwise', () => {
+    const broken = agent({ state: 'idle', endReason: 'error', turnEndedAt: NOW - MINUTE })
+
+    expect(ended(broken)).toEqual({
+      key: `failed:${ID}:${NOW - MINUTE}`,
+      kind: 'failed',
+      agentIds: [ID],
+      evidence: 'on an API error',
+    })
+    // Dismissed later, it is the same failure.
+    expect(ended({ ...broken, state: 'failed', endedAt: NOW - MINUTE })?.key).toBe(ended(broken)?.key)
+    expect(ended(agent({ state: 'idle', endReason: 'answer', turnEndedAt: NOW - MINUTE }))).toBeNull()
   })
 })
 

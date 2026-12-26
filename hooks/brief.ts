@@ -1,8 +1,8 @@
 // Turns the tracker's records into the words the pane shows. Pure: no `$`, no clock.
 
-import type { Agent, AgentState, Brief, Limits, Line, Memo, Problem, ProblemKind } from '../types'
+import type { Agent, Brief, Limits, Line, Memo, Problem, ProblemKind } from '../types'
 
-import { finishedAt, nameAgents, openAsks } from './agents'
+import { finishedAt, nameAgents, openAsks, outcome } from './agents'
 import { ago, clean, firstLine, kilo, plural } from './text'
 import { fingerprint } from './written'
 
@@ -166,25 +166,20 @@ function countsLine(agents: readonly Agent[], limits: Limits, now: number): stri
     return 'No agents running'
   }
 
-  const inState = (state: AgentState) => agents.filter(agent => agent.state === state).length
-  const done = inState('completed')
-  const failed = inState('failed')
-  const stopped = inState('killed')
-  // An ended agent has no open asks, so this counts active agents alone.
+  // One that waits on the person needs them, whatever else can be said of it.
   const isAsking = (agent: Agent) => openAsks(agent, limits, now).length > 0
   const needYou = agents.filter(isAsking).length
-  // A teammate between two turns: not at work, and not done either.
-  const idle = agents.filter(agent => agent.state === 'idle' && !isAsking(agent)).length
-  const working = agents.length - done - failed - stopped - needYou - idle
+  const cameOut = (how: ReturnType<typeof outcome>) =>
+    agents.filter(agent => outcome(agent) === how && !isAsking(agent)).length
+  const done = cameOut('done')
+  const failed = cameOut('failed')
+  const stopped = cameOut('stopped')
+  const working = cameOut(undefined)
   const parts = [
     `${done} done`,
     `${working} working`,
     `${needYou} ${needYou === 1 ? 'needs' : 'need'} you`,
   ]
-
-  if (idle > 0) {
-    parts.push(`${idle} idle`)
-  }
 
   if (failed > 0) {
     parts.push(`${failed} failed`)
@@ -288,7 +283,7 @@ function sinceLines(
 
   for (const agent of agents) {
     // A failed or stopped agent is listed under "Looks wrong" instead.
-    if (agent.state !== 'failed' && agent.state !== 'killed' && finishedSince(agent, memo.since)) {
+    if (outcome(agent) === 'done' && finishedSince(agent, memo.since)) {
       finished.set(agent.id, agent)
     }
   }
