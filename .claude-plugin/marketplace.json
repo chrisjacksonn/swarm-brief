@@ -1,0 +1,17 @@
+{
+  "name": "swarm-brief",
+  "description": "One short brief on every subagent in a Claude Code session.",
+  "owner": {
+    "name": "Chris Jackson",
+    "url": "https://github.com/chrisjacksonn"
+  },
+  "plugins": [
+    {
+      "name": "swarm-brief",
+      "source": "./",
+      "description": "A pane that sums up the whole subagent swarm: counts, who needs you, what looks wrong, and what finished since you last looked.",
+      "category": "productivity",
+      "homepage": "https://github.com/chrisjacksonn/swarm-brief"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# Type declarations the engine lays beside a loaded mod. Regenerated at every load.
+.claude-plugin/types/
+
+# Operating system and editor leftovers
+.DS_Store
+*.swp
+*~
+
+# Logs and local tooling
+*.log
+node_modules/
