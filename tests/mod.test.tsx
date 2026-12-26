@@ -824,6 +824,122 @@ describe('/swarm', () => {
   })
 })
 
+describe('a reload of the mod', () => {
+  test('ended agents are stored as they end', async ($, on) => {
+    const w = world(on)
+    const stored: unknown[] = []
+
+    on('state.set', (_, e, next) => {
+      if (e.key === 'past') {
+        stored.push(e.value)
+      }
+
+      return next(e)
+    })
+
+    await start($)
+    await spawn($, w, 'dep-scan', 'api-docs')
+    await answer($, 'dep-scan', 'Only lodash is outdated.')
+    finish(w, 'dep-scan')
+    await w.clock.advance(5 * SECOND)
+
+    expect(JSON.stringify(stored[stored.length - 1])).toMatch(/"name":"dep-scan"/)
+    expect(JSON.stringify(stored[stored.length - 1])).toMatch(/Only lodash is outdated/)
+    expect(JSON.stringify(stored[stored.length - 1])).not.toMatch(/"name":"api-docs"/)
+
+    // Nothing new has ended: nothing is stored again.
+    const writes = stored.length
+
+    await w.clock.advance(2 * MINUTE)
+
+    expect(stored).toHaveLength(writes)
+  })
+
+  test('ended agents the engine no longer lists come back from what was stored', async ($, on) => {
+    const w = world(on)
+    const past = {
+      swarm: 1,
+      swarmEndedAt: null,
+      agents: [
+        {
+          id: idOf('dep-scan'),
+          name: 'dep-scan',
+          description: 'task of dep-scan',
+          type: 'Explore',
+          state: 'completed',
+          startedAt: T0 - 5 * MINUTE,
+          endedAt: T0 - MINUTE,
+          answer: 'Only lodash is outdated.',
+          swarm: 1,
+          isWorkflow: false,
+        },
+        {
+          id: idOf('bundle-audit'),
+          name: 'bundle-audit',
+          description: 'task of bundle-audit',
+          type: 'Explore',
+          state: 'failed',
+          startedAt: T0 - 5 * MINUTE,
+          endedAt: T0 - 2 * MINUTE,
+          swarm: 1,
+          isWorkflow: false,
+        },
+      ],
+    }
+
+    // What the mod stored before it was reloaded. The engine lists one running agent and nothing else.
+    on('state.get', (_, e, next) =>
+      e.plugin === 'swarm-brief' && e.key === 'past'
+        ? { value: { value: { shape: 'past-1', value: past }, version: 1 } }
+        : next(e),
+    )
+    w.agents.push(listed('api-docs'))
+    await start($)
+    await w.clock.advance(5 * SECOND)
+
+    expect(await drawn($)).toMatch(/3 agents: 1 done, 1 working, 0 need you, 1 failed/)
+  })
+
+  test('a pane left showing an old brief is cleared when there is nothing to show', async ($, on) => {
+    const w = world(on)
+    const old = {
+      hasAgents: true,
+      counts: '7 agents: 7 done, 0 working, 0 need you',
+      needs: [],
+      moreNeeds: 0,
+      problems: [],
+      moreProblems: 0,
+      sinceTitle: '',
+      since: [],
+      moreSince: 0,
+      read: null,
+      stale: null,
+      footer: null,
+    }
+    let isOld = true
+
+    on('state.get', (_, e, next) =>
+      isOld && e.plugin === 'swarm-brief' && e.key === 'brief'
+        ? { value: { value: { shape: 'brief-1', value: old }, version: 1 } }
+        : next(e),
+    )
+    on('state.set', (_, e, next) => {
+      if (e.key === 'brief') {
+        isOld = false
+      }
+
+      return next(e)
+    })
+    await start($)
+
+    expect(await drawn($)).toMatch(/7 agents: 7 done/)
+
+    await w.clock.advance(5 * SECOND)
+
+    expect(await drawn($)).toMatch(/No subagents yet/)
+  })
+})
+
 describe('the mod stays out of the way', () => {
   test('a tool call comes back exactly as the engine answered it', async ($, on) => {
     const w = world(on)

@@ -1,13 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
-import type { Agent, Brief, Limits, Listed, Memo, Problem } from '../types'
+import type { Agent, Brief, Limits, Listed, Memo, Past, Problem } from '../types'
 
 import { isEnded, nameAgents, openAsks } from './agents'
 import { KIND_WORDS, briefText, buildBrief } from './brief'
 import { findProblems } from './checks'
 import { agentCard, askText, findAgent, listNames, parseCommand, splitAsk } from './commands'
 import { drawPane } from './pane'
+import { pastOf, restorePast } from './past'
 import { clean } from './text'
 import {
   activeCount,
@@ -108,6 +109,8 @@ const EMPTY_MEMO: Memo = {
   writeError: null,
 }
 
+const EMPTY_PAST: Past = { swarm: 1, swarmEndedAt: null, agents: [] }
+
 // Change a tag when the value's fields change: it declines what an earlier
 // version stored, which outlives a reload.
 const briefAtom = atom({ plugin: 'swarm-brief', key: 'brief' } as const, EMPTY_BRIEF, {
@@ -115,6 +118,9 @@ const briefAtom = atom({ plugin: 'swarm-brief', key: 'brief' } as const, EMPTY_B
 })
 const memoAtom = atom({ plugin: 'swarm-brief', key: 'memo' } as const, EMPTY_MEMO, {
   shape: 'memo-1',
+})
+const pastAtom = atom({ plugin: 'swarm-brief', key: 'past' } as const, EMPTY_PAST, {
+  shape: 'past-1',
 })
 
 // ---------------------------------------------------------------------------
@@ -135,6 +141,7 @@ let quietLooks = 0
 let failures = 0
 let isListDue = true
 let published = ''
+let remembered = ''
 let logged = new Set<string>()
 
 // The pane
@@ -238,6 +245,25 @@ async function loadMemo($: EngineInterface): Promise<void> {
   if (stored.since === 0) {
     await saveMemo($)
   }
+
+  // After a reload: the agents that had ended come back, and what the pane
+  // shows now is known, so it is only redrawn when the brief really differs.
+  const past = await read($, pastAtom)
+
+  restorePast(tracker, past)
+  remembered = JSON.stringify(past)
+  published = JSON.stringify(await read($, briefAtom))
+}
+
+/** Keeps the ended agents where a reload of the mod can find them again. */
+async function savePast($: EngineInterface): Promise<void> {
+  const past = pastOf(tracker)
+  const spelled = JSON.stringify(past)
+
+  if (spelled !== remembered) {
+    remembered = spelled
+    await update($, pastAtom, () => past)
+  }
 }
 
 async function saveMemo($: EngineInterface): Promise<void> {
@@ -248,15 +274,19 @@ async function saveMemo($: EngineInterface): Promise<void> {
 
 /** Builds the brief from what is known now and redraws the pane when it changed. */
 async function publish($: EngineInterface, agents: Agent[], problems: Problem[], now: number): Promise<Brief> {
-  const brief = buildBrief({
-    agents,
-    swarm: tracker.swarm,
-    problems,
-    memo,
-    limits: LIMITS,
-    now,
-    isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenSignature,
-  })
+  // With no agent at all the brief is one fixed value, so nothing is rewritten as time passes.
+  const brief =
+    agents.length === 0
+      ? EMPTY_BRIEF
+      : buildBrief({
+          agents,
+          swarm: tracker.swarm,
+          problems,
+          memo,
+          limits: LIMITS,
+          now,
+          isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenSignature,
+        })
   const spelled = JSON.stringify(brief)
 
   if (spelled !== published) {
@@ -302,17 +332,21 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
       syncList(tracker, (await $.agent.list()).map(toListed), LIMITS, now)
     }
 
-    if (tracker.agents.size === 0) {
+    const agents = allAgents()
+
+    if (agents.length === 0) {
+      // Nothing to watch. The pane is only touched if it still shows an old brief.
+      await publish($, agents, [], now)
       failures = 0
 
       return
     }
 
-    const agents = allAgents()
     const problems = findProblems(agents, LIMITS, now)
     const isPaneOpen = await tendPane($)
 
     await notify($, agents, problems, now)
+    await savePast($)
     await publish($, agents, problems, now)
 
     if (mayWrite) {

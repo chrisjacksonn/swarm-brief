@@ -58,7 +58,8 @@ export function buildBrief(input: BriefInput): Brief {
     moreNeeds: needs.more,
     problems: wrong.shown,
     moreProblems: wrong.more,
-    sinceTitle: `Since you last looked (${ago(now - memo.since)} ago)`,
+    // Only while there is something under it: a title nobody sees should not change with the clock.
+    sinceTitle: since.shown.length > 0 ? `Since you last looked (${ago(now - memo.since)} ago)` : '',
     since: since.shown,
     moreSince: since.more,
     read: readLine(memo, input.isWrittenCurrent !== false, now),

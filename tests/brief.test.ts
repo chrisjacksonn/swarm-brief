@@ -319,10 +319,17 @@ describe('looks wrong', () => {
 
 describe('since you last looked', () => {
   test('the title says how long ago the person looked', () => {
-    expect(build().sinceTitle).toBe('Since you last looked (8m ago)')
-    expect(build({ memo: memo({ since: NOW - 125 * MINUTE }) }).sinceTitle).toBe(
-      'Since you last looked (2h 5m ago)',
-    )
+    const agents = [finished('scout', 3)]
+
+    expect(build({ agents }).sinceTitle).toBe('Since you last looked (8m ago)')
+    expect(
+      build({ agents: [finished('scout', 3)], memo: memo({ since: NOW - 125 * MINUTE }) }).sinceTitle,
+    ).toBe('Since you last looked (2h 5m ago)')
+  })
+
+  test('there is no title while nothing finished, so the brief does not change with the clock', () => {
+    expect(build().sinceTitle).toBe('')
+    expect(build({ now: NOW + 30 * MINUTE })).toEqual(build())
   })
 
   test('with no written part each finished agent gets the first line of its answer', () => {

@@ -253,11 +253,39 @@ export type Memo = {
   writeError: { at: number; why: string } | null
 }
 
+/** What is kept of an agent that has ended. */
+export type PastAgent = {
+  id: string
+  name?: string
+  description: string
+  type: string
+  state: 'completed' | 'failed' | 'killed'
+  startedAt: number
+  endedAt: number
+  /** The start of its final text. */
+  answer?: string
+  endReason?: 'answer' | 'aborted' | 'refusal' | 'error'
+  swarm: number
+  isWorkflow: boolean
+}
+
+/**
+ * The agents that have ended, and where the swarm count stands. The tracker
+ * lives in memory and the engine drops a finished agent from its list after a
+ * while, so without this a reload of the mod would forget them.
+ */
+export type Past = {
+  swarm: number
+  swarmEndedAt: number | null
+  agents: PastAgent[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'swarm-brief': {
       brief: Shaped<Brief>
       memo: Shaped<Memo>
+      past: Shaped<Past>
     }
   }
 }
