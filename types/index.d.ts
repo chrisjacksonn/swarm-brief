@@ -82,6 +82,8 @@ export type Ask = {
   what: string
   /** When the ask opened. */
   since: number
+  /** True for one kept across a reload, whose own end may have been missed. */
+  isRestored?: boolean
 }
 
 export type Agent = {
@@ -123,6 +125,8 @@ export type Agent = {
   endSeenAt?: number
   /** When its latest turn was heard to end. Gone once it is seen at work again. */
   turnEndedAt?: number
+  /** How many times it was woken for new work. */
+  turn?: number
   /** How the turn before this one ended, for a teammate that is only woken to be dismissed. */
   lastTurn?: { endedAt: number; answer?: string; endReason?: Agent['endReason'] }
   /** True once it has agreed to be shut down: its end is no "stopped early". */
@@ -209,7 +213,10 @@ export type Tracker = {
 export type ProblemKind = 'failed' | 'stopped' | 'stalled' | 'looping' | 'clashing'
 
 export type Problem = {
-  /** Stable for one problem, so it is notified once: `stalled:<agent id>`. */
+  /**
+   * Stable for one problem, so it is notified once, and different for the next
+   * one of its kind: `stalled:<agent id>:<when it fell silent>`.
+   */
   key: string
   kind: ProblemKind
   /** The agents involved, sorted. */
@@ -235,7 +242,7 @@ export type Written = {
   read: string
   findings: Finding[]
   /** The counts line as it stood then: once it differs, the read is shown with its age. */
-  counts?: string
+  counts: string
 }
 
 export type Tokens = { calls: number; input: number; output: number }
@@ -288,15 +295,14 @@ export type Memo = {
   /**
    * What the model was last told of each agent: its `fingerprint` then, by
    * agent id. A finished agent whose fingerprint differs is still owed to the
-   * model, and a finding about it is out of date. Absent in a memo stored
-   * before this field existed.
+   * model, and a finding about it is out of date.
    */
-  told?: Record<string, string>
+  told: Record<string, string>
   /**
    * The swarm whose one final brief has been made, by the moment that swarm
-   * ended (`Tracker.swarmEndedAt`). Absent before the first one.
+   * ended (`Tracker.swarmEndedAt`). Null before the first one.
    */
-  finalFor?: number
+  finalFor: number | null
   /** The last model call's failure, cleared by the next success. */
   writeError: { at: number; why: string } | null
 }
@@ -354,10 +360,9 @@ export type Past = {
   swarm: number
   swarmEndedAt: number | null
   agents: PastAgent[]
-  /** Absent in a value stored before this field existed. */
-  active?: PastActive[]
+  active: PastActive[]
   /** The swarm the pane was last opened for, so one the person closed stays closed. */
-  paneOpenedFor?: number
+  paneOpenedFor: number
 }
 
 declare module 'claude-code' {

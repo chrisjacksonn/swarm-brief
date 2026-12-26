@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Agent, Limits } from '../types'
 
-import { isEnded, nameAgents, openAsks } from '../hooks/agents'
+import { agentNames, finishedAt, isActive, isEnded, nameAgents, openAsks } from '../hooks/agents'
 
 const LIMITS: Limits = {
   stallMinutes: 5,
@@ -50,6 +50,39 @@ describe('isEnded', () => {
 
     for (const state of ['pending', 'running', 'waiting', 'idle'] as const) {
       expect(isEnded(agent({ state }))).toBe(false)
+    }
+  })
+})
+
+describe('isActive', () => {
+  test('is true for an agent at work, and not for one that ended or rests between turns', () => {
+    for (const state of ['pending', 'running', 'waiting'] as const) {
+      expect(isActive(agent({ state }))).toBe(true)
+    }
+
+    for (const state of ['idle', 'completed', 'failed', 'killed'] as const) {
+      expect(isActive(agent({ state }))).toBe(false)
+    }
+  })
+})
+
+describe('finishedAt', () => {
+  test('an ended agent finished when its end was learned of, else at its end, else at its last activity', () => {
+    const ended = { state: 'completed', lastActivityAt: 1500 } as const
+
+    expect(finishedAt(agent({ ...ended, endedAt: 2000, endSeenAt: 3000 }))).toBe(3000)
+    expect(finishedAt(agent({ ...ended, endedAt: 2000 }))).toBe(2000)
+    expect(finishedAt(agent(ended))).toBe(1500)
+  })
+
+  test('one that rests between turns finished its latest turn', () => {
+    expect(finishedAt(agent({ state: 'idle', turnEndedAt: 2500 }))).toBe(2500)
+    expect(finishedAt(agent({ state: 'idle' }))).toBe(undefined)
+  })
+
+  test('one at work has finished nothing', () => {
+    for (const state of ['pending', 'running', 'waiting'] as const) {
+      expect(finishedAt(agent({ state, turnEndedAt: 2500 }))).toBe(undefined)
     }
   })
 })
@@ -127,5 +160,77 @@ describe('nameAgents', () => {
 
     expect(Array.from(names.get('a1b2c3d4e5f60718') ?? '')).toHaveLength(28)
     expect(names.get('b')).toBe('red team')
+  })
+
+  test('an id too long to show is still an id', () => {
+    const id = '550e8400e29b41d4a716446655440000ffff'
+
+    // Cut to 28 characters it ends in an ellipsis, which no id does.
+    expect(nameAgents([agent({ id, name: id })]).get(id)).toBe('Scan the dependencies')
+    expect(nameAgents([agent({ name: `agent-${id}` })]).get('a1b2c3d4e5f60718')).toBe('Scan the dependencies')
+  })
+})
+
+describe('agentNames', () => {
+  const whole = 'Summarize README in two sentences'
+  const shown = 'Summarize README in two sen\u2026'
+  const alike = 'Summarize README in two sentimental ways'
+
+  /** What agents with these tasks are called, in the order they started. */
+  function called(...tasks: string[]) {
+    const agents = tasks.map((description, index) => agent({ id: `id-${index}`, description, startedAt: index }))
+    const names = agentNames([...agents].reverse())
+
+    return agents.map(({ id }) => names.get(id))
+  }
+
+  test('a name that is shown whole has no other spelling', () => {
+    expect(called('Scan the dependencies', 'scout', 'scout')).toEqual([
+      { name: 'Scan the dependencies', full: [] },
+      { name: 'scout', full: [] },
+      { name: 'scout #2', full: [] },
+    ])
+  })
+
+  test('a longer one is cut on screen, and whole in full', () => {
+    expect(called(whole)).toEqual([{ name: shown, full: [whole] }])
+  })
+
+  test('twins carry the same number in both', () => {
+    expect(called(whole, whole)).toEqual([
+      { name: shown, full: [whole] },
+      { name: `${shown} #2`, full: [`${whole} #2`] },
+    ])
+  })
+
+  test('names that only look alike once cut count without the number too', () => {
+    expect(called(whole, alike, whole, alike)).toEqual([
+      { name: shown, full: [whole] },
+      { name: `${shown} #2`, full: [`${alike} #2`, alike] },
+      { name: `${shown} #3`, full: [`${whole} #3`] },
+      { name: `${shown} #4`, full: [`${alike} #4`, alike] },
+    ])
+  })
+
+  test('an agent really called "scout #2" keeps that name in full when another is shown under it', () => {
+    expect(called('scout', 'scout', 'scout #2')).toEqual([
+      { name: 'scout', full: [] },
+      { name: 'scout #2', full: [] },
+      { name: 'scout #2 #2', full: ['scout #2'] },
+    ])
+  })
+
+  test('shows the same names as nameAgents', () => {
+    const agents = [whole, alike, 'scout', 'scout', 'On track'].map((description, index) =>
+      agent({ id: `id-${index}`, description, startedAt: 1000 - index }),
+    )
+
+    const shownNames = nameAgents(agents)
+
+    for (const [id, names] of agentNames(agents)) {
+      expect(names.name).toBe(shownNames.get(id))
+    }
+
+    expect(agentNames(agents).size).toBe(5)
   })
 })

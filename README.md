@@ -47,7 +47,8 @@ up** button clears it on the spot.
 `/swarm ask` never guesses who you mean, because it really sends. The name has
 to be an agent's full name, the start of exactly one agent's name (three
 letters at least), or a name in quotes. Anything that could mean two agents
-sends nothing and lists them. A name the pane cuts short can be typed whole.
+sends nothing and lists them, and so does anything where the end of the name
+is unclear. A name the pane cuts short can be typed whole.
 Two agents that share a name are shown as `scout` and `scout #2`; in `ask`,
 type `scout #1` or `scout #2`. A message over 2000 characters is refused, not
 cut short.
@@ -126,20 +127,23 @@ check off.
 
 **Counts** cover the current swarm: every subagent and teammate Claude Code
 lists, nested ones included, plus workflow agents. A teammate resting between
-two turns is counted as idle, not as working. A swarm that starts 30 minutes
-or more after the last one ended starts the counts over.
+two turns is counted as idle, not as working, and one that is dismissed after
+its work as done. A swarm that starts 30 minutes or more after the last one
+ended starts the counts over.
 
 **Needs you** is derived, because nothing in Claude Code says "this agent is
 waiting on you". An agent needs you when one of its tool calls got the answer
 "ask" from the permission check, somebody can be asked, and it is still
 unanswered after 10 seconds. A question an agent puts to you, or a plan it
-wants approved, counts the same way.
+wants approved, counts the same way, though subagents have no tool for asking
+questions in this version, so in practice these are permission prompts.
 
 **Looks wrong** is plain code, no model. What is going wrong now comes before
 what is already over:
 
-- *Clashing:* two agents that have not ended and have edited the same file.
-  Paths are compared in full, so the same file in two worktrees is two files.
+- *Clashing:* two agents at work that have edited the same file. Paths are
+  compared in full, so the same file in two worktrees is two files. An agent
+  that ended or rests has handed its files over.
 - *Looping:* the same call failing 3 times in a row, or the same call with the
   same input 4 times. Of a shell command only the command counts, so a
   reworded description does not hide a loop. A successful file edit in between
@@ -173,11 +177,12 @@ the written part is and why, and the same request is not made again until
 something else changes.
 
 **One notification** goes out when an agent starts needing you or first looks
-wrong, and never again for the same problem. Two agents clashing are one
-problem however many files they share, and a third agent that joins them is
-news once. An agent that recovers and later stalls or fails again is a new
-problem. It uses your own notification channel, and falls back to a toast
-inside Claude Code where there is none.
+wrong, and never again for the same problem, a reload of the mod included.
+Two agents clashing are one problem however many files they share, and a third
+agent that joins them is news once. An agent that recovers and later stalls,
+fails or loops again on new work is a new problem. It uses your own
+notification channel, and falls back to a toast inside Claude Code where there
+is none.
 
 ## What it never does
 
@@ -203,7 +208,9 @@ inside Claude Code where there is none.
   followed from their events alone. They are counted and checked, and their
   end is seen, but their result text comes through empty, so the brief can
   only say they finished. One that goes silent for a quarter of an hour is
-  shown as stopped, with a note that nothing was heard from it.
+  shown as stopped, with a note that nothing was heard from it. If the mod was
+  reloaded meanwhile it is dropped from the counts instead, since it may well
+  be deep in a long call.
 - **Web fetches and searches are not followed.** A mod that watches a tool
   keeps it from moving to the background, and the mod must not change how
   anything runs. So a loop made only of web calls is not caught, and an agent
@@ -237,33 +244,52 @@ inside Claude Code where there is none.
 
 Run on Claude Code 2.1.358, macOS.
 
-**Automated.** `claude plugin test .` (482 tests) and
+**Automated.** `claude plugin test .` (639 tests) and
 `claude plugin validate . --strict` both pass. Each problem check has tests
 for what must trigger it and what must not, including a 12 minute test run
 that is not a stall, an agent met mid-call that is not a stall, the same file
 in two worktrees that is not a clash, and test, edit, test that is not a loop.
 
-**Reviewed.** Three independent reviews (API use against the type
-declarations, an adversarial pass on the "never break, never change" rules,
-and a requirement-by-requirement audit). The watch-only hooks held up; what
-the reviews did find is fixed and has tests, most importantly `/swarm ask`
-guessing its recipient from a loose match.
+**Fuzzed.** Random sequences of spawns, calls, asks, endings, wakes, sleeps and
+reloads were run against a small model of the engine, with the counts, lists,
+notifications and model calls checked after every step: 580 runs, with one
+known difference (the dropped workflow agent described above). The name
+matching of `/swarm ask` took over a million random lines, and none went to an
+agent it should not have.
+
+**Reviewed.** Three reviews while it was built, a full code review of the
+finished mod with every finding reproduced by running it, and an independent
+review of the fixes. The watch-only hooks held up each time. What was found
+sat in the bookkeeping around them, and it is fixed and has tests.
 
 **Seen working in real interactive sessions,** driven through a hidden 200
-column terminal whose screen was read back: the pane opening by itself at the
-fourth agent; the counts; the looping check on the prompt above; a background
-agent's permission prompt showing under NEEDS YOU after about ten seconds and
-leaving once approved; two agents clashing on one file; an agent stopped
-early; exactly one toast for each of those; Haiku writing the read, merging
-four agents that found the same thing into one line, and writing "unclear"
-for an empty result; one final brief after the swarm ended; the token footer;
-`/swarm` answering while Claude was busy; `/swarm <agent>`; `/swarm ask`
-waking a finished agent and refusing a sentence that named nobody; the Caught
-up button by mouse click; two `/swarm` runs resetting the list; a workflow's
-two agents being counted; the mod reloading mid-session after an edit and
-keeping its agents, look marks and token totals. In a 100 column terminal the
-pane did not open by itself, and `/swarm` placed it above the prompt. Both
-install routes were run in a throwaway config folder, not in the real one.
+column terminal whose screen was read back:
+
+- *The pane:* opening by itself at the fourth agent, staying away in a 100
+  column terminal until `/swarm` placed it above the prompt, and the Caught up
+  button by mouse click.
+- *Each check:* looping (the prompt above); two agents clashing on one file;
+  a stall (an agent whose API request was held back, with the limit cut to one
+  minute); a failure (an agent started on a model that does not exist); an
+  agent stopped early. One toast for each, and none twice.
+- *What must not trigger:* a `sleep 150` and an agent writing one long answer,
+  both well past a one minute limit, and four agents at work while the whole
+  process was frozen for 85 seconds.
+- *Needs you:* a background agent's permission prompt, listed after about ten
+  seconds and gone once approved.
+- *The written part:* findings and the read by Haiku, four agents that found
+  the same thing merged into one line, "unclear" for an empty result, one
+  final brief when the swarm ended, the token footer.
+- *The commands:* `/swarm` answering while Claude was busy, two in a row
+  resetting the list, `/swarm <agent>` showing paths like `src/__tests__/` and
+  `*.ts` letter for letter, `/swarm ask` waking a finished agent and refusing
+  a sentence that named nobody.
+- *Other agents:* a workflow's two agents, and a team of two that went idle,
+  answered a follow-up and were dismissed.
+- *A reload* after an edit in the middle of a session, keeping its agents,
+  look marks and token totals.
+
+Both install routes were run in a throwaway config folder, not in the real one.
 
 **Not verified.**
 
@@ -271,12 +297,7 @@ install routes were run in a throwaway config folder, not in the real one.
   the focus chord (ctrl+x then tab, per the docs) through the hidden terminal.
 - A native notification. The hidden terminal has no notification channel, so
   only the toast fallback was seen.
-- The stalled and failed checks in a live session. Both are covered by tests
-  only: a real stall takes five idle minutes, and I had no way to make an
-  agent fail on demand.
-- A question an agent puts to you, or a plan waiting for approval, showing
-  under NEEDS YOU. Permission prompts were seen live; these two are covered
-  by tests only.
+- A plan waiting for approval showing under NEEDS YOU. Covered by tests only.
 - Whether a workflow agent can be sent a message with `/swarm ask`.
 - Anything outside the terminal (the desktop app, VS Code, mobile). The pane
   is drawn through the same hook on every surface and the tests mount it on
@@ -284,8 +305,8 @@ install routes were run in a throwaway config folder, not in the real one.
 - Sessions served to another machine, and Code Mode. The docs say a hook that
   watches a tool also turns off "a served call's live output and Code Mode's
   wait for a stopped result" for it. I could not tell what that changes.
-- Agents that run in a terminal pane of their own (teams). They raise no
-  events here, so they are counted but never judged.
+- Teammates that run in a terminal pane of their own. They raise no events
+  here, so they are counted but never judged.
 
 **Only you can check, by looking at your own screen.**
 

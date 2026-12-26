@@ -1064,6 +1064,65 @@ describe('turns', () => {
   })
 })
 
+describe('a list that is on its way while something happens', () => {
+  test('its word of an end does not stand against an agent that was woken meanwhile', () => {
+    const t = synced(listed())
+
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+    syncList(t, [listed({ status: 'completed' })], LIMITS, T0 + 2 * MINUTE)
+    // Asked for at three minutes, it arrives after the agent was woken.
+    noteSpawn(t, spawn({ isResume: true, prompt: '', description: '' }), LIMITS, T0 + 3 * MINUTE + 50)
+    syncList(t, [listed({ status: 'completed' })], LIMITS, T0 + 3 * MINUTE)
+
+    expect(agentOf(t).state).toBe('running')
+
+    // Nor does it when it leaves the agent out.
+    syncList(t, [], LIMITS, T0 + 3 * MINUTE)
+
+    expect(agentOf(t).state).toBe('running')
+
+    // The next one is newer, and is believed.
+    syncList(t, [listed({ status: 'completed' })], LIMITS, T0 + 3 * MINUTE + 5 * SECOND)
+
+    expect(agentOf(t).state).toBe('completed')
+  })
+})
+
+describe('new work', () => {
+  test('an agent that is woken for it starts with a clean slate', () => {
+    const t = spawned({ cwd: '/repo' })
+
+    noteCallStart(t, 'a1', edit('/repo/src/a.ts'), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'call-1', false, T0 + 2 * SECOND)
+    syncList(t, [listed({ status: 'running' })], LIMITS, T0 + 3 * SECOND)
+    noteTurnEnd(t, 'a1', DONE, T0 + 4 * SECOND)
+    syncList(t, [listed({ status: 'idle' })], LIMITS, T0 + 5 * SECOND)
+
+    expect(agentOf(t).recent).toHaveLength(1)
+
+    syncList(t, [listed({ status: 'running' })], LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t).turn).toBe(1)
+    expect(agentOf(t).recent).toEqual([])
+    expect(agentOf(t).edited).toEqual({})
+  })
+
+  test('one that only waited on its helpers goes on where it was', () => {
+    const t = spawned({ cwd: '/repo' })
+
+    noteCallStart(t, 'a1', edit('/repo/src/a.ts'), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'call-1', false, T0 + 2 * SECOND)
+    syncList(t, [listed({ status: 'running' })], LIMITS, T0 + 3 * SECOND)
+    noteTurnEnd(t, 'a1', DONE, T0 + 4 * SECOND)
+    syncList(t, [listed({ status: 'waiting' })], LIMITS, T0 + 5 * SECOND)
+    syncList(t, [listed({ status: 'running' })], LIMITS, T0 + MINUTE)
+
+    expect(agentOf(t).turn).toBeUndefined()
+    expect(agentOf(t).recent).toHaveLength(1)
+    expect(Object.keys(agentOf(t).edited)).toEqual(['/repo/src/a.ts'])
+  })
+})
+
 describe('skipTime', () => {
   test('time in which nothing ran is not held against an agent that has not ended', () => {
     const t = synced(listed(), listed({ id: 'done' }))
@@ -1093,6 +1152,15 @@ describe('skipTime', () => {
     }
 
     expect(agentOf(t).lastActivityAt).toBe(T0 + MINUTE)
+  })
+
+  test('the moment an agent was met moves along, so it still counts as not seen since', () => {
+    const t = synced(listed())
+
+    skipTime(t, HOUR, LIMITS, T0 + HOUR + MINUTE)
+
+    expect(agentOf(t).metAt).toBe(T0 + HOUR)
+    expect(agentOf(t).lastActivityAt).toBe(T0 + HOUR)
   })
 
   test('an agent that was stalled before the machine slept is still in the same stall', () => {

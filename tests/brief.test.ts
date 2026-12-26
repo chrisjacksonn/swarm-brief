@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import type { Agent, Brief, Finding, Limits, Memo, Problem } from '../types'
+import type { Agent, Brief, Finding, Limits, Memo, Problem, Written } from '../types'
 
 import { briefText, buildBrief, findingFor } from '../hooks/brief'
 import type { BriefInput } from '../hooks/brief'
@@ -87,7 +87,13 @@ function finding(who: string[], text: string): Finding {
   return { agentIds: who.map(idOf), text }
 }
 
-function memo(over: Partial<Memo> = {}): Memo {
+/** A memo that may leave out what the model was told and the counts it wrote for. */
+type LooseMemo = Omit<Memo, 'told' | 'written'> & {
+  told?: Memo['told']
+  written: (Omit<Written, 'counts'> & { counts?: string }) | null
+}
+
+function memo(over: Partial<LooseMemo> = {}): LooseMemo {
   return {
     since: SINCE,
     lookedAt: SINCE,
@@ -96,25 +102,32 @@ function memo(over: Partial<Memo> = {}): Memo {
     written: null,
     writtenFor: null,
     writeError: null,
+    finalFor: null,
     ...over,
   }
 }
 
 /** A memo whose written part holds these findings. */
-function written(findings: Finding[], read = 'On track.'): Memo {
+function written(findings: Finding[], read = 'On track.'): LooseMemo {
   return memo({ written: { at: NOW - MINUTE, read, findings } })
 }
 
-function build(over: Partial<BriefInput> = {}): Brief {
-  return buildBrief({
-    agents: [],
-    swarm: 1,
-    problems: [],
-    memo: memo(),
-    limits: LIMITS,
-    now: NOW,
-    ...over,
-  })
+/** The whole memo: unless a test says otherwise, the model was told of these agents as they are now. */
+function told(given: LooseMemo, agents: readonly Agent[], counts = ''): Memo {
+  return {
+    ...given,
+    told: given.told ?? Object.fromEntries(agents.map(one => [one.id, fingerprint(one, '')])),
+    written: given.written === null ? null : { counts, ...given.written },
+  }
+}
+
+function build(over: Partial<Omit<BriefInput, 'memo'>> & { memo?: LooseMemo } = {}): Brief {
+  const { memo: given = memo(), ...rest } = over
+  const input = { agents: [], swarm: 1, problems: [], limits: LIMITS, now: NOW, ...rest }
+  // Unless a test says otherwise, the read was written for these very counts.
+  const { counts } = buildBrief({ ...input, memo: told(given, input.agents) })
+
+  return buildBrief({ ...input, memo: told(given, input.agents, counts) })
 }
 
 describe('counts', () => {
@@ -464,8 +477,8 @@ describe('since you last looked', () => {
   test('a finding about an earlier answer gives way to the newer answer', () => {
     const before = finished('dep-scan', 5, { answer: 'Only lodash is outdated.' })
     const after = finished('dep-scan', 1, { answer: 'Upgrade to lodash 4.17.21.' })
-    const told = { [idOf('dep-scan')]: fingerprint(before, '') }
-    const known = { ...written([finding(['dep-scan'], 'Only lodash is behind.')]), told }
+    // What the model knows is the first answer.
+    const known = told(written([finding(['dep-scan'], 'Only lodash is behind.')]), [before])
 
     expect(build({ agents: [before], memo: known }).since).toEqual([
       { who: 'dep-scan', text: 'Only lodash is behind.' },

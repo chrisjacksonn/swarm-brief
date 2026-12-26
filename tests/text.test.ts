@@ -54,6 +54,72 @@ describe('firstLine', () => {
     expect(firstLine('', 40)).toBe('')
     expect(firstLine(null, 40)).toBe('')
   })
+
+  test('takes off the marker a line opens with', () => {
+    for (const marker of ['#', '######', '-', '*', '+', '>', '  -', '> -']) {
+      expect(firstLine(`${marker} Title`, 40)).toBe('Title')
+    }
+  })
+
+  test('takes off the asterisks around a text, and the backticks around code', () => {
+    expect(firstLine('**Result:** all good', 80)).toBe('Result: all good')
+    expect(firstLine('*done*', 80)).toBe('done')
+    expect(firstLine('***All done***, see (*below*).', 80)).toBe('All done, see (below).')
+    expect(firstLine('**"Fix login"** and **3** of **4** bugs', 80)).toBe('"Fix login" and 3 of 4 bugs')
+    expect(firstLine('Use `npm test` and ``src/*.ts``', 80)).toBe('Use npm test and src/*.ts')
+    // What is inside a code span is not Markdown.
+    expect(firstLine('`**kwargs**` in **`src/a.ts`**', 80)).toBe('**kwargs** in src/a.ts')
+  })
+
+  test('keeps every character that only looks like a marker', () => {
+    const lines = [
+      'Updated user_profile.py and test_user_profile.py',
+      'Set DATABASE_URL in src/*.ts and __init__.py',
+      '-flag',
+      '#123',
+      '--help',
+      '*.ts',
+      '2 * 3 * 4',
+      '#Title',
+      '>=80%',
+      'Matches *.ts, **/*.tsx and src/**',
+      'def f(*args, **kwargs) forwards *args, **kwargs',
+      // A lone asterisk in brackets or quotes marks nothing, twice in a line or not.
+      'COUNT(*) was 5 and COUNT(*) is 3',
+      'SELECT *, COUNT(*) FROM users',
+      'Set origins to "*" and methods to "*"',
+      '**not closed',
+      'one ` alone',
+    ]
+
+    for (const line of lines) {
+      expect(firstLine(line, 80)).toBe(line)
+    }
+  })
+
+  test('skips lines of markers alone, and a lone code fence', () => {
+    for (const skipped of ['```', '```ts', '---', '***', '**', '- ', '>', '#', '` `', '   ']) {
+      expect(firstLine(`${skipped}\nconst a = 1`, 80)).toBe('const a = 1')
+      expect(firstLine(`${skipped}\r\nconst a = 1`, 80)).toBe('const a = 1')
+      expect(firstLine(skipped, 80)).toBe('')
+    }
+  })
+
+  test('is one line, cut to the limit once its markers are gone', () => {
+    expect(firstLine('**one** two three\nmore', 7)).toBe('one tw\u2026')
+    expect(firstLine('**seven77**', 7)).toBe('seven77')
+  })
+
+  test('is not slowed down by a line made of markers', () => {
+    // Long enough that reading it over and over would take minutes.
+    for (const unit of ['*', '`', '*a', ' *a`', '**a** ', ' *`*`', '(*[', '"*"', '``*', '# ', '\u001b]']) {
+      const startedAt = Date.now()
+
+      firstLine(`x${unit.repeat(200_000)}`, 200)
+      firstLine(unit.repeat(200_000), 200)
+      expect(Date.now() - startedAt).not.toBeGreaterThan(2000)
+    }
+  })
 })
 
 describe('ago', () => {
@@ -77,6 +143,18 @@ describe('plural and kilo', () => {
     expect(kilo(4000)).toBe('4k')
     expect(kilo(12_345)).toBe('12k')
     expect(kilo(1_250_000)).toBe('1.3M')
+  })
+
+  test('a number that would round up to 1000k is 1M', () => {
+    expect(kilo(999)).toBe('999')
+    expect(kilo(1000)).toBe('1k')
+    expect(kilo(9_960)).toBe('10k')
+    expect(kilo(999_499)).toBe('999k')
+    expect(kilo(999_500)).toBe('1M')
+    expect(kilo(999_999)).toBe('1M')
+    expect(kilo(1_000_000)).toBe('1M')
+    expect(kilo(0)).toBe('0')
+    expect(kilo(-5)).toBe('0')
   })
 })
 

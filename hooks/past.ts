@@ -2,9 +2,9 @@
 // the agents that have ended, and of the others what only an event could
 // tell. A reload starts the tracker empty and hears no event from before. Pure.
 
-import type { Agent, Past, PastActive, PastAgent, Tracker } from '../types'
+import type { Agent, Ask, Past, PastActive, PastAgent, Tracker } from '../types'
 
-import { isEnded } from './agents'
+import { isActive, isEnded } from './agents'
 import { clip } from './text'
 
 // The most ended agents kept, newest first.
@@ -18,7 +18,7 @@ const ANSWER_KEPT = 600
 const PROMPT_KEPT = 300
 
 /** What a tracker holds that a reload must not lose. */
-export function pastOf(t: Tracker): Past {
+export function pastOf(t: Tracker): Omit<Past, 'paneOpenedFor'> {
   const all = [...t.agents.values()]
   const ended = all
     .filter(isEnded)
@@ -149,7 +149,7 @@ function keepActive(agent: Agent): PastActive {
  * stands now, and is returned here: `rejoin` gives it back what only the
  * events told, once the list has been read.
  */
-export function restorePast(t: Tracker, past: Past, now: number): PastActive[] {
+export function restorePast(t: Tracker, past: Omit<Past, 'paneOpenedFor'>, now: number): PastActive[] {
   for (const kept of past.agents) {
     if (!t.agents.has(kept.id)) {
       t.agents.set(kept.id, {
@@ -168,13 +168,13 @@ export function restorePast(t: Tracker, past: Past, now: number): PastActive[] {
 
   const listed: PastActive[] = []
 
-  for (const kept of past.active ?? []) {
+  for (const kept of past.active) {
     if (kept.isListed) {
       listed.push(kept)
     } else if (!t.agents.has(kept.id)) {
       t.agents.set(kept.id, {
         ...kept,
-        asks: kept.asks.map(ask => ({ ...ask })),
+        asks: kept.asks.map(restored),
         state: 'running',
         // Met again now: what it did before, and whether a call of it was in
         // flight, is not known. So it is not judged until it is heard from.
@@ -203,6 +203,11 @@ export function restorePast(t: Tracker, past: Past, now: number): PastActive[] {
   return listed
 }
 
+/** An ask as it comes back after a reload: its end may have come while nobody listened. */
+function restored(ask: Ask): Ask {
+  return { ...ask, isRestored: true }
+}
+
 /**
  * After the first read of the engine's list since a reload: gives each agent
  * the list still shows what only its events had told. An ask that was open
@@ -218,11 +223,12 @@ export function rejoin(t: Tracker, listed: readonly PastActive[]): void {
       continue
     }
 
-    agent.swarm = Math.max(agent.swarm, kept.swarm)
+    // At work it counts in the swarm that is current; at rest, in the one it worked in.
+    agent.swarm = isActive(agent) ? Math.max(agent.swarm, kept.swarm) : kept.swarm
 
     for (const ask of kept.asks) {
       if (!agent.asks.some(open => open.id === ask.id)) {
-        agent.asks.push({ ...ask })
+        agent.asks.push(restored(ask))
       }
     }
 

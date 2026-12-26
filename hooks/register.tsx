@@ -151,9 +151,11 @@ const EMPTY_MEMO: Memo = {
   written: null,
   writtenFor: null,
   writeError: null,
+  told: {},
+  finalFor: null,
 }
 
-const EMPTY_PAST: Past = { swarm: 1, swarmEndedAt: null, agents: [] }
+const EMPTY_PAST: Past = { swarm: 1, swarmEndedAt: null, agents: [], active: [], paneOpenedFor: 0 }
 
 // Change a tag when the value's fields change: it declines what an earlier
 // version stored, which outlives a reload.
@@ -161,10 +163,10 @@ const briefAtom = atom({ plugin: 'swarm-brief', key: 'brief' } as const, EMPTY_B
   shape: 'brief-1',
 })
 const memoAtom = atom({ plugin: 'swarm-brief', key: 'memo' } as const, EMPTY_MEMO, {
-  shape: 'memo-1',
+  shape: 'memo-2',
 })
 const pastAtom = atom({ plugin: 'swarm-brief', key: 'past' } as const, EMPTY_PAST, {
-  shape: 'past-1',
+  shape: 'past-2',
 })
 
 // ---------------------------------------------------------------------------
@@ -192,6 +194,8 @@ let quietLooks = 0
 let failures = 0
 let isListDue = true
 let published = ''
+// The look whose brief is on show: Caught up clears what that one knew of.
+let shownAt = 0
 let remembered = ''
 let logged = new Set<string>()
 // After a reload: what is kept of the agents the list shows, until the list is read.
@@ -337,22 +341,13 @@ async function loadMemo($: EngineInterface): Promise<void> {
   const past = await read($, pastAtom)
 
   rejoining = restorePast(tracker, past, now)
-  openedForSwarm = past.paneOpenedFor ?? 0
+  openedForSwarm = past.paneOpenedFor
   remembered = pastMark()
   published = JSON.stringify(await read($, briefAtom))
 
-  if (memo.told !== undefined) {
-    // What the model was really told before the reload.
-    sent = { ...memo.told }
-  } else {
-    // A memo from before that was kept. Its ended agents count as told: told
-    // again, a long session would be paid for twice.
-    for (const agent of tracker.agents.values()) {
-      if (isEnded(agent)) {
-        sent[agent.id] = fingerprint(agent, '')
-      }
-    }
-  }
+  // What the model was told, and when it was last called: a reload buys no early call.
+  sent = { ...memo.told }
+  lastWriteAt = Math.max(memo.written?.at ?? 0, memo.writeError?.at ?? 0)
 }
 
 /** Changes exactly when what is stored of the past would. Cheap: it is asked at every look. */
@@ -384,21 +379,28 @@ async function saveMemo($: EngineInterface): Promise<void> {
   await update($, memoAtom, () => memo)
 }
 
-/** Builds the brief from what is known now and redraws the pane when it changed. */
+/** The brief in words, from what is known at `now`. `maxLines` is for a place with more room than the pane. */
+function briefOf(agents: Agent[], problems: Problem[], now: number, maxLines?: number): Brief {
+  if (agents.length === 0) {
+    // One fixed value, so nothing is rewritten as time passes.
+    return EMPTY_BRIEF
+  }
+
+  return buildBrief({
+    agents,
+    swarm: tracker.swarm,
+    problems,
+    memo,
+    limits: LIMITS,
+    now,
+    isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenFor(),
+    maxLines,
+  })
+}
+
+/** Redraws the pane when the brief changed. */
 async function publish($: EngineInterface, agents: Agent[], problems: Problem[], now: number): Promise<Brief> {
-  // With no agent at all the brief is one fixed value, so nothing is rewritten as time passes.
-  const brief =
-    agents.length === 0
-      ? EMPTY_BRIEF
-      : buildBrief({
-          agents,
-          swarm: tracker.swarm,
-          problems,
-          memo,
-          limits: LIMITS,
-          now,
-          isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenFor(),
-        })
+  const brief = briefOf(agents, problems, now)
   const spelled = JSON.stringify(brief)
 
   if (spelled !== published) {
@@ -411,6 +413,8 @@ async function publish($: EngineInterface, agents: Agent[], problems: Problem[],
       throw error
     }
   }
+
+  shownAt = now
 
   return brief
 }
@@ -435,6 +439,18 @@ function look($: EngineInterface, mayWrite: boolean): Promise<void> {
   lookingSince = ticks
 
   return started
+}
+
+/** Reads the engine's list. What happens while it is on its way makes the next read due again. */
+async function readList($: EngineInterface): Promise<Listed[]> {
+  isListDue = false
+
+  try {
+    return (await $.agent.list()).filter(info => info != null).map(toListed)
+  } catch (error) {
+    isListDue = true
+    throw error
+  }
 }
 
 async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
@@ -464,15 +480,13 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
     quietLooks = isBusy || isListDue ? 0 : quietLooks + 1
 
     if (quietLooks % QUIET_LIST_EVERY === 0) {
-      const listed = (await $.agent.list()).filter(info => info != null).map(toListed)
+      const listed = await readList($)
 
       // This look was given up on and a newer one has run: its list is old news.
       if (mine !== lookNumber) {
         return
       }
 
-      // Only now: a read that failed is still due at the next look.
-      isListDue = false
       syncList(tracker, listed, LIMITS, now)
 
       if (rejoining.length > 0) {
@@ -1048,9 +1062,7 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
   }
 
   // No pane, or more than it had room for: the whole brief, in the answer.
-  return briefText(
-    buildBrief({ agents, swarm: tracker.swarm, problems, memo, limits: LIMITS, now, maxLines: FULL_LINES }),
-  )
+  return briefText(briefOf(agents, problems, now, FULL_LINES))
 }
 
 async function showAgent($: EngineInterface, query: string): Promise<string> {
@@ -1105,11 +1117,12 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
     return `Several agents match: ${found.names.slice(0, 8).join(', ')}. Type the one you mean, in quotes. Nothing was sent.`
   }
 
-  if (found.rest.trim() === '') {
-    return `Add a message: /swarm ask ${quote(found.name)} <message>. Nothing was sent.`
-  }
-
   const length = messageLength(found.rest)
+
+  if (length === 0) {
+    // No message, or no telling where the name ends and the message begins.
+    return `Nothing was sent. Type the agent's whole name and then the message: /swarm ask ${quote(found.name)} <message>.`
+  }
 
   if (length > MESSAGE_MAX) {
     return `That message is ${length} characters long and the most is ${MESSAGE_MAX}. Nothing was sent.`
@@ -1133,9 +1146,11 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
 async function caughtUp($: EngineInterface): Promise<void> {
   try {
     const now = await syncClock($)
+    // Up to the look whose brief was on show, and one tick on, so that nothing
+    // on show stays. What finished after that look was not there to be seen.
+    const seen = (shownAt === 0 ? now : Math.min(now, shownAt)) + 1
 
-    // One tick on, so that nothing on show at this very moment stays.
-    memo = { ...memo, since: now + 1, lookedAt: now + 1 }
+    memo = { ...memo, since: seen, lookedAt: seen }
     await saveMemo($)
 
     const agents = allAgents()
@@ -1330,6 +1345,12 @@ export const register: Register = on => {
       if (e.agentId !== undefined) {
         noteTurnEnd(tracker, e.agentId, { answer: e.answer, reason: e.reason }, nowMs())
         isListDue = true
+
+        if (tracker.agents.get(e.agentId)?.isListed === false) {
+          // Nothing but this event tells the end of a workflow's agent, so it
+          // is stored at once: a reload before the next look would lose it.
+          void savePast($)
+        }
       }
     } catch (error) {
       report($, "noting an agent's end", error)

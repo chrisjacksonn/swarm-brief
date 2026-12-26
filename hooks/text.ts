@@ -51,10 +51,11 @@ const LEAD = /^\s*(?:(?:#{1,6}|[-+*>])\s+)+/
 // where a word could (after a space or an opening bracket, before a space or
 // closing punctuation). The text holds no asterisk of its own, and neither
 // starts nor ends like a path or a pattern, so the lone asterisks in
-// `src/*.ts and docs/*.md`, `2 * 3` and `*args` stay. A span in backticks is
-// matched first and kept whole, which keeps the asterisks inside it too.
+// `src/*.ts and docs/*.md`, `2 * 3` and `*args` stay. Nor does it start with
+// what closes a bracket or a quote: `COUNT(*)` and `"*"` stay. A span in
+// backticks is matched first and kept whole, asterisks and all.
 const STRONG =
-  /(`[^`]+`)|(^|[\s(\["'])(\*{1,3})(?![\s*./\\])((?:[^*`]|`[^`]+`)*?(?:[^\s*`/\\]|`[^`]+`))\3(?=$|\s|[.,:;!?)\]"']+(?:\s|$))/g
+  /(`[^`]+`)|(^|[\s(\["'])(\*{1,3})(?![\s*./\\,)\]]|["'](?:[\s.,:;!?)\]]|$))((?:[^*`]|`[^`]+`)*?(?:[^\s*`/\\]|`[^`]+`))\3(?=$|\s|[.,:;!?)\]"']+(?:\s|$))/g
 // A span in one to three backticks. A backtick with no partner stays.
 const CODE = /```([^`]+)```|``([^`]+)``|`([^`]+)`/g
 

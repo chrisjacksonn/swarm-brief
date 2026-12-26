@@ -41,7 +41,8 @@ export function parseCommand(args: string): BriefCommand {
 export type Named = { id: string; name: string; full?: readonly string[] }
 
 export type Found =
-  // rest: what follows the name (the message), '' when nothing does
+  // rest: what follows the name (the message), '' when nothing does or when
+  // it is unclear where the name ends
   | { kind: 'one'; id: string; name: string; rest: string }
   // several agents fit: their names, in the order given
   | { kind: 'many'; names: string[] }
@@ -52,6 +53,8 @@ type Fit = (name: string, typed: string) => boolean
 
 const isSame: Fit = (name, typed) => name === typed
 const startsWith: Fit = (name, typed) => name.startsWith(typed)
+// Up to the end of one of its words: `api docs` for "api docs writer", not `api do`.
+const startsWithWords: Fit = (name, typed) => name.startsWith(typed) && !/^[\p{L}\p{N}]/u.test(name.slice(typed.length))
 const contains: Fit = (name, typed) => name.includes(typed)
 
 /**
@@ -86,6 +89,9 @@ export function findAgent(query: string, agents: readonly Named[]): Found {
 
 // A name cut short has to be at least this long to stand for an agent in `ask`.
 const MIN_START = 3
+// What a person may put right after a name they address: `scout, stop`. The
+// lookbehind keeps a message of nothing but dots from being read over and over.
+const AFTER_NAME = /(?<![,.:;!?\u2026])[,.:;!?\u2026]+$/
 
 /**
  * Splits `<agent name> <message>` for a message that will really be sent, so
@@ -103,9 +109,9 @@ export function splitAsk(rest: string, agents: readonly Named[]): Found {
 
   const quoted = quotedName(text, agents)
 
-  if (quoted !== null) {
+  if (quoted !== null && quoted.agents.length > 0) {
     // In quotes: that full name and no other.
-    return choose(quotedAgents(quoted.name, agents), quoted.rest)
+    return choose(quoted.agents, quoted.rest, agents)
   }
 
   const words = text.split(/\s+/)
@@ -115,12 +121,19 @@ export function splitAsk(rest: string, agents: readonly Named[]): Found {
   // message is never read through word by word.
   const most = Math.min(words.length, mostWords(agents) + 1)
   const full: { agents: Named[]; count: number }[] = []
+  // "scout, stop" is said to `scout`, also beside an agent called "Scout, then report".
+  const addressed: Named[] = []
 
   for (let count = most; count >= 1; count -= 1) {
-    const fitting = namedExactly(start(count), agents)
+    const typed = start(count)
+    const fitting = namedExactly(typed, agents)
 
     if (fitting.length > 0) {
       full.push({ agents: fitting, count })
+    }
+
+    if (AFTER_NAME.test(typed)) {
+      addressed.push(...namedExactly(typed.replace(AFTER_NAME, ''), agents))
     }
   }
 
@@ -136,27 +149,35 @@ export function splitAsk(rest: string, agents: readonly Named[]): Found {
     // One word more may be the start of another agent's name ("api docs" for
     // "api docs writer", beside an agent called "api"): a second reading too.
     const next = longest.count < words.length ? agentsFitting(start(longest.count + 1), agents, startsWith) : []
-    const others = next.filter(agent => !fitting.includes(agent))
+    const others = [...next, ...addressed].filter(agent => !fitting.includes(agent))
 
     // Two readings name every agent they could mean, and nothing is sent.
-    return choose([...others, ...meant], dropWords(text, longest.count))
+    return choose([...others, ...meant], dropWords(text, longest.count), agents)
   }
 
-  // The start of a name, most words first, always leaving a word for the message.
-  for (let count = Math.min(words.length - 1, most); count >= 1; count -= 1) {
+  if (quoted !== null) {
+    // In quotes it is a whole name or nothing, never the start of one.
+    return { kind: 'none' }
+  }
+
+  // The start of a name, most words first. All of it may be one, with no
+  // message yet: its last word is never sent as the message, and the caller
+  // can say what is missing.
+  for (let count = most; count >= 1; count -= 1) {
     const typed = start(count)
     const starting = typed.length >= MIN_START ? agentsFitting(typed, agents, startsWith) : []
 
     if (starting.length > 0) {
-      return choose(starting, dropWords(text, count))
+      // "upgrade no rush" to "Upgrade node version": where "upgrade" would do,
+      // "no" may be short for "node" or open the message. A message without
+      // its first word can say the opposite, so there it counts as missing.
+      const isClear = start(count - 1).length < MIN_START || agentsFitting(typed, starting, startsWithWords).length > 0
+
+      return choose([...addressed, ...starting], isClear ? dropWords(text, count) : '', agents)
     }
   }
 
-  // All of it may be the start of a name, with no message yet: nothing is
-  // sent for that, and the caller can say what is missing.
-  const typed = normalize(text)
-
-  return typed.length >= MIN_START ? choose(agentsFitting(typed, agents, startsWith), '') : { kind: 'none' }
+  return { kind: 'none' }
 }
 
 /** How a name is spelled for comparing: `normalize`, or `spaced` to keep its letter case. */
@@ -180,7 +201,8 @@ function namedExactly(typed: string, agents: readonly Named[], key: Key = normal
   const first = /^(.*) #1$/.exec(typed)?.[1]
 
   if (first !== undefined) {
-    const original = agentsFitting(first, agents, isSame, key)
+    // An agent really called "scout #2" may be shown as `scout #2 #2`: it is no first of anything.
+    const original = agentsFitting(first, agents, isSame, key).filter(agent => !isNumberedCopy(key(agent.name), first))
     const hasCopies = agentsFitting(first, agents, isNumberedCopy, key).length > 0
 
     return hasCopies ? original : []
@@ -200,37 +222,55 @@ function quotedAgents(name: string, agents: readonly Named[]): Named[] {
   return sameCase.length > 0 ? sameCase : namedExactly(normalize(name), agents)
 }
 
+// The number that tells agents of one name apart. It starts at 2: an agent
+// shown as `scout #1` is really called that.
+const NUMBER = / #(?!1$)\d+$/
+
 /** True for `scout #2` given `scout`. */
 function isNumberedCopy(name: string, base: string): boolean {
-  return name.startsWith(`${base} #`) && /^\d+$/.test(name.slice(base.length + 2))
+  return NUMBER.test(name) && name.replace(NUMBER, '') === base
 }
 
-/** One agent is the answer. Several are named back, the first of a shared name as `name #1`. */
-function choose(fitting: readonly Named[], rest: string): Found {
-  const [only] = fitting
+/**
+ * One agent is the answer. Several are named back, each by a name that means
+ * it alone when typed in quotes: `scout` beside `scout #2` as `scout #1`,
+ * unless an agent is really called that.
+ */
+function choose(fitting: readonly Named[], rest: string, agents: readonly Named[]): Found {
+  // One agent may fit in two ways.
+  const meant = [...new Set(fitting)]
+  const [only] = meant
 
   if (only === undefined) {
     return { kind: 'none' }
   }
 
-  if (fitting.length === 1) {
+  if (meant.length === 1) {
     return { kind: 'one', id: only.id, name: only.name, rest }
   }
 
-  const names = fitting.map(agent => agent.name)
-  const shared = names.find(name => names.some(other => isNumberedCopy(normalize(other), normalize(name))))
+  const known = new Set(agents.flatMap(spellings))
+  // The names that have numbered copies: `scout` where there is a `scout #2`.
+  const shared = new Set([...known].filter(name => NUMBER.test(name)).map(name => name.replace(NUMBER, '')))
 
-  return { kind: 'many', names: names.map(name => (name === shared ? `${name} #1` : name)) }
+  return {
+    kind: 'many',
+    names: meant.map(({ name }) => (shared.has(name) && !known.has(`${name} #1`) ? `${name} #1` : name)),
+  }
 }
 
 /** How names are compared: letter case and extra spaces do not count. */
 function normalize(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, ' ').trim()
+  return spaced(text).toLowerCase()
 }
 
-/** A name with its letter case kept, for telling `Scout` from `scout`. Extra spaces still do not count. */
+/**
+ * A name with its letter case kept, for telling `Scout` from `scout`. Extra
+ * spaces still do not count, and three dots typed for the ellipsis that ends
+ * a cut name on screen are that ellipsis.
+ */
 function spaced(text: string): string {
-  return text.replace(/\s+/g, ' ').trim()
+  return text.replace(/\.{3}/g, '\u2026').replace(/\s+/g, ' ').trim()
 }
 
 /** Every way an agent's name is spelled: as shown on screen, and in full. */
@@ -262,38 +302,44 @@ function unquote(text: string): string {
   return isQuoted ? text.slice(1, -1) : text
 }
 
+// What follows a quote that closes a name. One with a letter after it belongs
+// to the name or to the message: `"Fix "auth" bug"`, `it's`.
+const CLOSED = /^(?:[\s,.:;!?\u2026]|$)/
+
 /**
- * A name written in quotes at the start of the text, and what follows it. A
- * name may hold a quote of its own, so the closing quote is the last one that
- * leaves exactly an agent's name inside, else the first one. Null when there
- * is no name in quotes.
+ * Who a name written in quotes at the start of the text means, and what
+ * follows it. A name may hold quotes of its own, so the closing quote is the
+ * last one that leaves exactly an agent's name inside. Nobody when none does.
+ * Null when there is no name in quotes.
  */
-function quotedName(text: string, agents: readonly Named[]): { name: string; rest: string } | null {
+function quotedName(text: string, agents: readonly Named[]): { agents: Named[]; rest: string } | null {
   const quote = text[0]
 
-  if (quote !== '"' && quote !== "'") {
+  if ((quote !== '"' && quote !== "'") || !text.includes(quote, 1)) {
     return null
   }
 
-  const first = text.indexOf(quote, 1)
+  // Nothing longer than the longest name (and a ` #1`) can be one, so a
+  // message full of quotes is never searched to its end.
+  const most = longestName(agents) + ' #1'.length
+  let found: { agents: Named[]; rest: string } = { agents: [], rest: '' }
 
-  if (first === -1) {
-    return null
-  }
+  for (let at = text.indexOf(quote, 1); at !== -1; at = text.indexOf(quote, at + 1)) {
+    const name = text.slice(1, at)
+    const rest = text.slice(at + 1)
 
-  // A name of three words is closed within the first three typed ones (and a
-  // `#1`), so a long message is never searched for quotes.
-  const room = text.length - dropWords(text, mostWords(agents) + 1).length
-  let end = first
-
-  for (let at = text.lastIndexOf(quote, room); at > first; at = text.lastIndexOf(quote, at - 1)) {
-    if (namedExactly(normalize(text.slice(1, at)), agents).length > 0) {
-      end = at
+    if (normalize(name).length > most) {
       break
+    }
+
+    const meant = CLOSED.test(rest) ? quotedAgents(name, agents) : []
+
+    if (meant.length > 0) {
+      found = { agents: meant, rest: rest.trim() }
     }
   }
 
-  return { name: text.slice(1, end), rest: text.slice(end + 1).trim() }
+  return found
 }
 
 /** The most words any agent's name has, in any of its spellings. */
@@ -307,6 +353,11 @@ function mostWords(agents: readonly Named[]): number {
   }
 
   return most
+}
+
+/** How long the longest name is, in any of its spellings. */
+function longestName(agents: readonly Named[]): number {
+  return agents.flatMap(spellings).reduce((most, name) => Math.max(most, normalize(name).length), 0)
 }
 
 /** The text after its first `count` words, in the person's own spacing. */
@@ -485,7 +536,8 @@ const UNPRINTABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
 
 /** The person's words as they are sent: as typed, without unprintable characters. */
 function sendable(message: string): string {
-  return message.replace(UNPRINTABLE, '').trim()
+  // A lone carriage return is a line break too: dropped, it would glue two words together.
+  return message.replace(/\r\n?/g, '\n').replace(UNPRINTABLE, '').trim()
 }
 
 /** How long a message is when sent, in characters (code points, as `clip` counts them). */

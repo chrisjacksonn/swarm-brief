@@ -844,6 +844,7 @@ describe('buildRequest', () => {
   test('previous findings are spelled with names, and what cannot be named is left out', () => {
     const previous: Written = {
       at: 5000,
+      counts: '3 agents: 1 done, 2 working, 0 need you',
       read: 'On track: 1 of 3 done.',
       findings: [
         { agentIds: ['id-scout', 'id-gone'], text: 'found the bug in auth.ts' },
@@ -870,6 +871,7 @@ describe('buildRequest', () => {
   test('previous findings are spelled in the order the reply is asked for', () => {
     const previous: Written = {
       at: 5000,
+      counts: '3 agents: 1 done, 2 working, 0 need you',
       read: 'On track: 1 of 3 done.',
       findings: [{ agentIds: ['id-scout'], text: 'found the bug in auth.ts' }],
     }
@@ -942,7 +944,7 @@ describe('buildRequest', () => {
       needs: [{ who: attack, text: attack }],
       problems: [{ who: attack, text: attack }],
       finished: [attack],
-      previous: { at: 1, read: attack, findings: [{ agentIds: ['a1'], text: attack }] },
+      previous: { at: 1, counts: attack, read: attack, findings: [{ agentIds: ['a1'], text: attack }] },
       names: new Map([['a1', attack]]),
       changes: [{ agent: attack, task: attack, status: attack, latest_message: attack, final_result: attack }],
       skipped: 3,

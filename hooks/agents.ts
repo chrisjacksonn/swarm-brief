@@ -2,7 +2,7 @@
 
 import type { Agent, Ask, Limits } from '../types'
 
-import { clean } from './text'
+import { clean, clip } from './text'
 
 /** True once an agent's run is over: completed, failed or stopped. */
 export function isEnded(agent: Agent): boolean {
@@ -140,14 +140,15 @@ export function agentNames(agents: readonly Agent[]): Map<string, Names> {
 }
 
 function baseName(agent: Agent, max: number): string {
-  const name = clean(agent.name, max)
+  // Judged in full: an id that is cut short no longer looks like one.
+  const name = clean(agent.name, FULL)
 
   if (VERDICT.test(name)) {
     return `${name} (agent)`
   }
 
   if (name !== '' && name !== agent.id && !ID_LIKE.test(name)) {
-    return name
+    return clip(name, max)
   }
 
   const task = clean(agent.description, max)

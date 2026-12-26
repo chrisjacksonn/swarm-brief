@@ -338,6 +338,9 @@ export function noteCallStart(t: Tracker, agentId: string, note: CallNote, now: 
 
   // Any other call means it stayed after all.
   delete agent.isDismissed
+  // The end of an ask kept across a reload may have been missed. While a call
+  // waits on the person no later one starts, so this one says it is over.
+  agent.asks = agent.asks.filter(ask => ask.isRestored !== true)
 
   if (isEnded(agent) || agent.turnEndedAt !== undefined) {
     // A call after a turn has ended proves it is at work on the next one.
@@ -444,6 +447,14 @@ export function noteTurnEnd(t: Tracker, agentId: string, end: TurnEndNote, now: 
 
   agent.turnEndedAt = now
   agent.lastActivityAt = now
+  // A turn only ends once every call of it has, asked for or not.
+  agent.asks = []
+
+  if (t.swarmEndedAt !== null && agent.swarm === t.swarm) {
+    // Woken and done again between two looks, it never counted as at work:
+    // the swarm has ended anew all the same.
+    t.swarmEndedAt = now
+  }
 
   // A listed agent is left to the next sync, which is the authority on its
   // state: a run that only waits on its own agents reports later. For any
@@ -461,8 +472,11 @@ export function noteTurnEnd(t: Tracker, agentId: string, end: TurnEndNote, now: 
 // ---------------------------------------------------------------------------
 
 /**
- * Brings the records in line with one read of the engine's agent list. Agents
- * known only from events (`isListed` false) are never in it and stay as they are.
+ * Brings the records in line with one read of the engine's agent list, asked
+ * for at `now`. Agents known only from events (`isListed` false) are never in
+ * it and stay as they are. Neither is an agent touched by the list's word that
+ * it is over, or gone, when an event of it was heard after `now`: woken while
+ * the list was on its way, it is at work, and the next look will say so.
  */
 export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, now: number): void {
   if (!isList(listed)) {
@@ -492,6 +506,10 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
 
   for (const agent of [...t.agents.values()]) {
     if (agent.isListed && !seen.has(agent.id) && !isEnded(agent)) {
+      if (agent.lastActivityAt > now) {
+        continue
+      }
+
       if (agent.isDismissed === true) {
         leave(agent, now)
       } else if (agent.endReason === undefined) {
@@ -507,7 +525,7 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
         closeRun(agent, endedAt)
       }
     } else if (!agent.isListed && !isEnded(agent)) {
-      giveUpOnSilent(agent, limits, now)
+      giveUpOnSilent(t, agent, limits, now)
     }
   }
 
@@ -520,12 +538,21 @@ export function syncList(t: Tracker, listed: readonly Listed[], limits: Limits, 
  * its last turn is heard to end. One that has been silent for three times the
  * stall limit, a quarter of an hour at least, is taken as stopped when it was
  * last heard, so it does not count as working for ever. That it stopped is
- * news from now, not from back then.
+ * news from now, not from back then. One kept across a reload and never heard
+ * from since may as well be deep in a long call: nothing true can be said of
+ * it, so it is forgotten.
  */
-function giveUpOnSilent(agent: Agent, limits: Limits, now: number): void {
+function giveUpOnSilent(t: Tracker, agent: Agent, limits: Limits, now: number): void {
   const patience = Math.max(15, 3 * limits.stallMinutes) * 60_000
+  const isBusy = agent.running.length > 0 || agent.asks.length > 0
 
-  if (agent.running.length === 0 && now - agent.lastActivityAt >= patience) {
+  if (isBusy || now - agent.lastActivityAt < patience) {
+    return
+  }
+
+  if (agent.metAt !== undefined && agent.lastActivityAt <= agent.metAt) {
+    t.agents.delete(agent.id)
+  } else {
     agent.state = 'killed'
     closeRun(agent, agent.lastActivityAt)
     agent.endSeenAt = now
@@ -558,6 +585,7 @@ function addListed(t: Tracker, id: string, entry: Listed, limits: Limits, now: n
 function updateListed(t: Tracker, agent: Agent, entry: Listed, now: number): void {
   const before = agent.state
   const wasListed = agent.isListed
+  const isOutdated = agent.lastActivityAt > now
   const tokenCount = finite(entry.tokenCount) ?? agent.tokenCount
   const requestAt = finite(entry.lastRequestAt)
 
@@ -577,8 +605,13 @@ function updateListed(t: Tracker, agent: Agent, entry: Listed, now: number): voi
   }
 
   const endedAt = endOf(agent, now)
+  const listed = readState(entry.status) ?? before
 
-  agent.state = readState(entry.status) ?? before
+  if (isOutdated && ENDED.has(listed) && !ENDED.has(before)) {
+    return
+  }
+
+  agent.state = listed
 
   if (agent.state === 'killed' && (agent.isDismissed === true || before === 'idle')) {
     // Sent home after its work was done, which the engine calls killed too,
@@ -618,7 +651,7 @@ function updateListed(t: Tracker, agent: Agent, entry: Listed, now: number): voi
     // Back at work: the turn before, its answer and the quiet of the rest are
     // over. Without this, an agent that waited ten minutes on its helpers
     // would read as stalled at the moment it carries on.
-    startTurn(t, agent, now)
+    startTurn(t, agent, now, before)
   } else if (agent.state === 'idle' && agent.turnEndedAt === undefined && agent.running.length === 0) {
     // Its turn was not heard to end (a teammate in a pane of its own): this
     // look is the first to see it rest.
@@ -784,9 +817,11 @@ function closeRun(agent: Agent, endedAt: number): void {
 /**
  * An agent is at work on a new turn: after it had ended, or after a turn of
  * it ended and it rested. Nothing of the turn before stands any more: not its
- * ending, not its answer. It counts in the swarm that is current now.
+ * ending, not its answer. It counts in the swarm that is current now. Unless
+ * it only waited on its own helpers it was woken for new work, and what it
+ * called and edited before that is no ground for a verdict on this.
  */
-function startTurn(t: Tracker, agent: Agent, now: number): void {
+function startTurn(t: Tracker, agent: Agent, now: number, from: AgentState = agent.state): void {
   if (agent.turnEndedAt !== undefined && !isEnded(agent)) {
     const { answer, endReason } = agent
 
@@ -795,6 +830,12 @@ function startTurn(t: Tracker, agent: Agent, now: number): void {
       ...(answer === undefined ? {} : { answer }),
       ...(endReason === undefined ? {} : { endReason }),
     }
+  }
+
+  if (from !== 'waiting' && from !== 'running') {
+    agent.turn = (agent.turn ?? 0) + 1
+    agent.recent = []
+    agent.edited = {}
   }
 
   agent.state = 'running'
@@ -899,6 +940,11 @@ export function skipTime(t: Tracker, gap: number, limits: Limits, now: number): 
   for (const agent of t.agents.values()) {
     if (!isEnded(agent) && now - gap - agent.lastActivityAt < stall) {
       agent.lastActivityAt = Math.min(now, agent.lastActivityAt + gap)
+
+      if (agent.metAt !== undefined) {
+        // Moved along, or it would seem to have been seen at work since it was met.
+        agent.metAt = Math.min(now, agent.metAt + gap)
+      }
     }
   }
 }

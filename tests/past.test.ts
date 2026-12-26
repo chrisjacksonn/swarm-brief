@@ -207,7 +207,9 @@ describe('an agent still at work when the mod is reloaded', () => {
     syncList(fresh, [listed('d', 'running')], LIMITS, T0 + 3 * MINUTE)
     rejoin(fresh, waiting)
 
-    expect(fresh.agents.get('d')?.asks).toEqual([{ id: 'call-1', what: 'wants to run git push', since: T0 + MINUTE }])
+    expect(fresh.agents.get('d')?.asks).toEqual([
+      { id: 'call-1', what: 'wants to run git push', since: T0 + MINUTE, isRestored: true },
+    ])
 
     // Answered while nobody was listening: its next request says so.
     syncList(fresh, [{ ...listed('d', 'running'), lastRequestAt: T0 + 4 * MINUTE }], LIMITS, T0 + 5 * MINUTE)

@@ -225,11 +225,25 @@ describe('looping', () => {
     const found = looping(agent(history(pass, pass, pass, pass)), LIMITS)
 
     expect(found).toEqual({
-      key: `looping:${ID}:${hash(pass.sig)}`,
+      key: `looping:${ID}:0:${hash(pass.sig)}`,
       kind: 'looping',
       agentIds: [ID],
       evidence: 'made the same call 4 times: `npm test auth.spec`',
     })
+  })
+
+  test('an agent that rests, or has ended, loops no more', () => {
+    for (const state of ['idle', 'completed', 'failed'] as const) {
+      expect(looping(agent({ ...history(fail, fail, fail), state }), LIMITS)).toBeNull()
+    }
+  })
+
+  test('the same loop after a wake for new work is a second problem', () => {
+    const first = looping(agent(history(fail, fail, fail)), LIMITS)
+    const second = looping(agent({ ...history(fail, fail, fail), turn: 1 }), LIMITS)
+
+    expect(second?.evidence).toBe(first?.evidence)
+    expect(second?.key).not.toBe(first?.key)
   })
 
   test('the same call 3 times is not', () => {
@@ -280,7 +294,7 @@ describe('looping', () => {
     const found = looping(agent(history(fail, fail, fail)), LIMITS)
 
     expect(found).toEqual({
-      key: `looping:${ID}:${hash(fail.sig)}`,
+      key: `looping:${ID}:0:${hash(fail.sig)}`,
       kind: 'looping',
       agentIds: [ID],
       evidence: '`npm test auth.spec` failed 3 times in a row',
@@ -352,7 +366,7 @@ describe('looping', () => {
 
     expect(looping(agent(made), REPEATS_ONLY)?.evidence).toBe('made the same call 4 times: `git status`')
     expect(twoCalls?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
-    expect(twoCalls?.key).toBe(`looping:${ID}:${hash(fail.sig)}`)
+    expect(twoCalls?.key).toBe(`looping:${ID}:0:${hash(fail.sig)}`)
   })
 
   test('of two repeated calls the one made more often is reported, then the one made last', () => {
@@ -437,7 +451,7 @@ describe('looping', () => {
     const otherCall = looping(agent(history(status, status, status, status)), LIMITS)
     const otherAgent = looping(agent({ id: 'b2c3d4e5f6071829', ...history(pass, pass, pass, pass) }), LIMITS)
 
-    expect(first?.key).toBe(`looping:${ID}:${hash(pass.sig)}`)
+    expect(first?.key).toBe(`looping:${ID}:0:${hash(pass.sig)}`)
     expect(again?.key).toBe(first?.key)
 
     // The loop going on, or turning into failures, is still the one problem.
@@ -446,9 +460,9 @@ describe('looping', () => {
     expect(nowFailing?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
     expect(nowFailing?.key).toBe(first?.key)
 
-    expect(otherCall?.key).toBe(`looping:${ID}:${hash(status.sig)}`)
+    expect(otherCall?.key).toBe(`looping:${ID}:0:${hash(status.sig)}`)
     expect(otherCall?.key).not.toBe(first?.key)
-    expect(otherAgent?.key).toBe(`looping:b2c3d4e5f6071829:${hash(pass.sig)}`)
+    expect(otherAgent?.key).toBe(`looping:b2c3d4e5f6071829:0:${hash(pass.sig)}`)
   })
 })
 
@@ -501,10 +515,12 @@ describe('clashing', () => {
     }
   })
 
-  test('an agent that is waiting, idle or pending still holds what it edited', () => {
-    for (const state of ['waiting', 'idle', 'pending'] as const) {
+  test('an agent that waits on its helpers still holds what it edited; one at rest has handed it over', () => {
+    for (const state of ['waiting', 'pending'] as const) {
       expect(clashing([authFix, { ...apiDocs, state }])).toHaveLength(1)
     }
+
+    expect(clashing([authFix, { ...apiDocs, state: 'idle' }])).toEqual([])
   })
 
   test('two agents that only read the file do not clash', () => {
@@ -649,6 +665,8 @@ describe('ended', () => {
     })
 
     expect(ended(silent)?.evidence).toBe('after 5m of work (not heard from for 15m, so taken as stopped)')
+    // It was announced as stalled already, and it is the same silence.
+    expect(ended(silent)?.key).toBe(stalled(agent({ lastActivityAt: NOW - 15 * MINUTE }), LIMITS, NOW)?.key)
   })
 
   test('an agent that is woken and fails again is a second problem', () => {
@@ -700,7 +718,7 @@ describe('findProblems', () => {
         evidence: 'both edited src/auth.ts',
       },
       {
-        key: `looping:id-loop:${hash(fail.sig)}`,
+        key: `looping:id-loop:0:${hash(fail.sig)}`,
         kind: 'looping',
         agentIds: ['id-loop'],
         evidence: '`npm test auth.spec` failed 3 times in a row',

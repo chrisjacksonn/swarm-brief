@@ -60,8 +60,7 @@ export function buildBrief(input: BriefInput): Brief {
   const since = sinceLines(agents, names, memo, max)
   const counts = countsLine(current, limits, now)
   // The read speaks of the swarm as it was counted then: new agents alone make it old.
-  const isCurrent =
-    input.isWrittenCurrent !== false && (memo.written?.counts === undefined || memo.written.counts === counts)
+  const isCurrent = input.isWrittenCurrent !== false && memo.written?.counts === counts
 
   return {
     hasAgents: agents.length > 0,
@@ -361,8 +360,7 @@ function whenFinished(agent: Agent | undefined): number {
  * "unclear" for an agent that did answer: its own words say more.
  */
 function speaksFor(text: string, agent: Agent, memo: Memo): boolean {
-  // A memo from before `told` existed says nothing either way.
-  if (memo.told !== undefined && memo.told[agent.id] !== fingerprint(agent, '')) {
+  if (memo.told[agent.id] !== fingerprint(agent, '')) {
     return false
   }
 

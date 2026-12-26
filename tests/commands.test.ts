@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Agent, Ask, Call, Limits, Problem } from '../types'
 
-import { nameAgents } from '../hooks/agents'
+import { agentNames, nameAgents } from '../hooks/agents'
 import type { Named } from '../hooks/commands'
 import {
   MESSAGE_MAX,
@@ -82,6 +82,30 @@ function problem(over: Partial<Problem> = {}): Problem {
 function named(...names: string[]): Named[] {
   return names.map((name, index) => ({ id: `id-${index + 1}`, name }))
 }
+
+/** Agents with no name of their own, named by their tasks as the mod does it, long names in full too. */
+function tasks(...descriptions: string[]): Named[] {
+  const agents = descriptions.map((description, index) =>
+    agent({ id: `id-${index + 1}`, description, startedAt: NOW + index }),
+  )
+  const known = agentNames(agents)
+
+  return agents.flatMap(({ id }) => {
+    const names = known.get(id)
+
+    return names === undefined ? [] : [{ id, ...names }]
+  })
+}
+
+/** The answer that sends: who gets the message, and the message. */
+function sent(id: string, name: string, rest: string) {
+  return { kind: 'one', id, name, rest }
+}
+
+// A task too long for the screen, how it is shown there, and one that looks the same once cut.
+const WHOLE = 'Summarize README in two sentences'
+const SHOWN = 'Summarize README in two sen\u2026'
+const ALIKE = 'Summarize README in two sentimental ways'
 
 /** The lines of one agent's card. */
 function card(
@@ -230,6 +254,24 @@ describe('findAgent', () => {
     expect(findAgent('scout', agents)).toEqual({ kind: 'one', id: 'id-1', name: 'scout', rest: '' })
     expect(findAgent('scout #2', agents)).toEqual({ kind: 'one', id: 'id-2', name: 'scout #2', rest: '' })
     expect(findAgent('sco', agents)).toEqual({ kind: 'many', names: ['scout', 'scout #2', 'scout #3'] })
+  })
+
+  test('a name too long to show is found by any part of the whole of it', () => {
+    const agents = tasks(WHOLE, 'Build the tracker')
+
+    for (const query of [WHOLE, `"${WHOLE}"`, SHOWN, 'Summarize README in two sen...', 'sentences', 'two sent']) {
+      expect(findAgent(query, agents)).toEqual(sent('id-1', SHOWN, ''))
+    }
+
+    expect(findAgent(ALIKE, tasks(WHOLE, ALIKE))).toEqual(sent('id-2', `${SHOWN} #2`, ''))
+  })
+
+  test('of two names alike but for their letter case, the exact spelling finds the right one', () => {
+    const agents = tasks('Scout', 'scout')
+
+    expect(findAgent('Scout', agents)).toEqual(sent('id-1', 'Scout', ''))
+    expect(findAgent('"scout"', agents)).toEqual(sent('id-2', 'scout', ''))
+    expect(findAgent('SCOUT', agents)).toEqual({ kind: 'many', names: ['Scout', 'scout'] })
   })
 })
 
@@ -457,6 +499,266 @@ describe('splitAsk', () => {
   test('an empty string finds nobody', () => {
     expect(splitAsk('', pair)).toEqual({ kind: 'none' })
     expect(splitAsk('   ', pair)).toEqual({ kind: 'none' })
+  })
+})
+
+describe('splitAsk, where a line could be read in two ways', () => {
+  const both = named('api', 'api docs writer')
+
+  test('the words after a full name may be the start of another name', () => {
+    expect(splitAsk('api docs need a rewrite', both)).toEqual({ kind: 'many', names: ['api docs writer', 'api'] })
+    // The beginning of a word is enough to doubt it.
+    expect(splitAsk('api do this now', both)).toEqual({ kind: 'many', names: ['api docs writer', 'api'] })
+    expect(splitAsk('api please document this', both)).toEqual(sent('id-1', 'api', 'please document this'))
+  })
+
+  test('in quotes, the same line reaches the one that is named', () => {
+    expect(splitAsk('"api" docs need a rewrite', both)).toEqual(sent('id-1', 'api', 'docs need a rewrite'))
+    expect(splitAsk('"api docs writer" need more', both)).toEqual(sent('id-2', 'api docs writer', 'need more'))
+  })
+
+  test('with nobody else to mean, the start of the name takes the words that belong to it', () => {
+    expect(splitAsk('api docs need a rewrite', named('api docs writer'))).toEqual(
+      sent('id-1', 'api docs writer', 'need a rewrite'),
+    )
+  })
+
+  test('a comma after a name may be the person\'s own, not the one in a longer name', () => {
+    expect(splitAsk('scout, please stop', tasks('scout', 'Scout, then report'))).toEqual({
+      kind: 'many',
+      names: ['scout', 'Scout, then report'],
+    })
+    expect(splitAsk('api: stop now', tasks('API: write the docs', 'api'))).toEqual({
+      kind: 'many',
+      names: ['api', 'API: write the docs'],
+    })
+    expect(splitAsk('api, docs need a rewrite', tasks('api', 'api, docs'))).toEqual({
+      kind: 'many',
+      names: ['api', 'api, docs'],
+    })
+    // With no agent called "research pane", there is nothing to doubt.
+    expect(splitAsk('research pane, what did you find?', named('Research pane, UI and API', 'lint'))).toEqual(
+      sent('id-1', 'Research pane, UI and API', 'what did you find?'),
+    )
+  })
+
+  test('the start of a name with nothing after it is a name with no message', () => {
+    // Never `api docs writer` told "docs".
+    for (const typed of ['api docs', 'API  Docs', 'api doc', 'api docs wri']) {
+      expect(splitAsk(typed, named('api docs writer', 'lint'))).toEqual(sent('id-1', 'api docs writer', ''))
+    }
+  })
+
+  test('a message never loses its first word to the name', () => {
+    const agents = tasks('Upgrade node version')
+
+    // "no" is also how "node" starts. Told "rush on this", the agent would do the opposite.
+    expect(splitAsk('upgrade no rush on this', agents)).toEqual(sent('id-1', 'Upgrade node version', ''))
+    expect(splitAsk('upgrade node no rush on this', agents)).toEqual(
+      sent('id-1', 'Upgrade node version', 'no rush on this'),
+    )
+    expect(splitAsk('upgrade there is no rush', agents)).toEqual(
+      sent('id-1', 'Upgrade node version', 'there is no rush'),
+    )
+    expect(splitAsk('upg no rush on this', agents)).toEqual(sent('id-1', 'Upgrade node version', 'no rush on this'))
+    expect(splitAsk('"upgrade node version" no rush on this', agents)).toEqual(
+      sent('id-1', 'Upgrade node version', 'no rush on this'),
+    )
+  })
+})
+
+describe('splitAsk, for a name longer than the screen shows', () => {
+  test('the whole name reaches it, bare or in quotes, with exactly what follows', () => {
+    const agents = tasks(WHOLE, 'Build the tracker')
+
+    const loose = 'Summarize  README\nin two   sentences'
+
+    for (const name of [WHOLE, WHOLE.toLowerCase(), loose, `"${WHOLE}"`, `'${WHOLE}'`]) {
+      expect(splitAsk(`${name} please stop and report`, agents)).toEqual(sent('id-1', SHOWN, 'please stop and report'))
+    }
+
+    expect(splitAsk(WHOLE, agents)).toEqual(sent('id-1', SHOWN, ''))
+  })
+
+  test('so does the name as the screen shows it, with three dots typed for its last character', () => {
+    for (const name of [SHOWN, 'Summarize README in two sen...', 'Summarize README in two sen', `"${SHOWN}"`]) {
+      expect(splitAsk(`${name} please stop`, tasks(WHOLE))).toEqual(sent('id-1', SHOWN, 'please stop'))
+    }
+  })
+
+  test('twins are told apart by their number, after the shown name or the whole one', () => {
+    const agents = tasks(WHOLE, WHOLE)
+
+    for (const name of [WHOLE, SHOWN, `"${WHOLE}"`, `"${SHOWN}"`, 'Summarize README']) {
+      expect(splitAsk(`${name} stop`, agents)).toEqual({ kind: 'many', names: [`${SHOWN} #1`, `${SHOWN} #2`] })
+    }
+
+    for (const name of [WHOLE, SHOWN]) {
+      for (const quote of ['', '"']) {
+        expect(splitAsk(`${quote}${name} #1${quote} stop`, agents)).toEqual(sent('id-1', SHOWN, 'stop'))
+        expect(splitAsk(`${quote}${name} #2${quote} stop`, agents)).toEqual(sent('id-2', `${SHOWN} #2`, 'stop'))
+      }
+    }
+  })
+
+  test('two names that only look alike once cut are told apart by the whole of them', () => {
+    const agents = tasks(WHOLE, ALIKE)
+
+    for (const quote of ['', '"', "'"]) {
+      expect(splitAsk(`${quote}${WHOLE}${quote} stop`, agents)).toEqual(sent('id-1', SHOWN, 'stop'))
+      expect(splitAsk(`${quote}${ALIKE}${quote} stop`, agents)).toEqual(sent('id-2', `${SHOWN} #2`, 'stop'))
+      expect(splitAsk(`${quote}${SHOWN}${quote} stop`, agents)).toEqual({
+        kind: 'many',
+        names: [`${SHOWN} #1`, `${SHOWN} #2`],
+      })
+    }
+  })
+
+  test('a whole name that another one carries on from is only settled by quotes', () => {
+    const agents = tasks(WHOLE, `${WHOLE} for Bob`)
+
+    for (const line of [`${WHOLE} for Bob please stop`, `${WHOLE} for now, stop`]) {
+      expect(splitAsk(line, agents)).toEqual({ kind: 'many', names: [`${SHOWN} #2`, `${SHOWN} #1`] })
+    }
+
+    expect(splitAsk(`"${WHOLE}" for now, stop`, agents)).toEqual(sent('id-1', SHOWN, 'for now, stop'))
+    expect(splitAsk(`"${WHOLE} for Bob" stop`, agents)).toEqual(sent('id-2', `${SHOWN} #2`, 'stop'))
+  })
+})
+
+describe('splitAsk, for names alike but for their letter case or a number', () => {
+  test('bare, two letter cases mean both agents; in quotes, the exact spelling decides', () => {
+    const agents = tasks('Scout', 'scout')
+    const both = { kind: 'many', names: ['Scout', 'scout'] }
+
+    expect(splitAsk('scout stop', agents)).toEqual(both)
+    expect(splitAsk('"scout" stop', agents)).toEqual(sent('id-2', 'scout', 'stop'))
+    expect(splitAsk("'Scout' stop", agents)).toEqual(sent('id-1', 'Scout', 'stop'))
+    expect(splitAsk('"SCOUT" stop', agents)).toEqual(both)
+  })
+
+  test('#1 means the first of two agents of one name, bare or in quotes', () => {
+    const agents = tasks('scout', 'scout')
+
+    expect(splitAsk('scout #1 stop', agents)).toEqual(sent('id-1', 'scout', 'stop'))
+    expect(splitAsk('"scout #1" stop', agents)).toEqual(sent('id-1', 'scout', 'stop'))
+    expect(splitAsk('"scout" stop', agents)).toEqual({ kind: 'many', names: ['scout #1', 'scout #2'] })
+  })
+
+  test('an agent really called "scout #1" is no copy of "scout"', () => {
+    const agents = tasks('scout', 'scout #1')
+
+    expect(splitAsk('scout stop', agents)).toEqual(sent('id-1', 'scout', 'stop'))
+    expect(splitAsk('"scout #1" stop', agents)).toEqual(sent('id-2', 'scout #1', 'stop'))
+    expect(splitAsk('scout #1 stop', agents)).toEqual({ kind: 'many', names: ['scout #1', 'scout'] })
+  })
+
+  test('every name listed back reaches its own agent when it is typed in quotes', () => {
+    const swarms: [string, Named[], string[]][] = [
+      ['api docs', named('api', 'api docs writer'), ['api docs writer', 'api']],
+      ['scout', tasks('scout', 'scout', 'scout'), ['scout #1', 'scout #2', 'scout #3']],
+      // A second `scout #2` does not make the first of them a `#1` of its own copies twice over.
+      ['scout', tasks('scout', 'scout', 'scout #2'), ['scout #1', 'scout #2 #1', 'scout #2 #2']],
+      ['scout', tasks('Scout', 'scout', 'scout'), ['Scout', 'scout #1', 'scout #2']],
+      ['scan', tasks('scan a', 'scan a', 'scan b', 'scan b'), ['scan a #1', 'scan a #2', 'scan b #1', 'scan b #2']],
+      ['summarize', tasks(WHOLE, WHOLE, ALIKE), [`${SHOWN} #1`, `${SHOWN} #2`, `${SHOWN} #3`]],
+    ]
+
+    for (const [typed, agents, names] of swarms) {
+      expect(splitAsk(`${typed} stop`, agents)).toEqual({ kind: 'many', names })
+
+      const reached = names.map(name => splitAsk(`"${name}" stop`, agents))
+
+      expect(reached.map(found => found.kind)).toEqual(names.map(() => 'one'))
+      expect(new Set(reached.map(found => (found.kind === 'one' ? found.id : ''))).size).toBe(names.length)
+    }
+  })
+})
+
+describe('splitAsk, for names and messages that hold quotes', () => {
+  test('a name that holds a quote is reached in quotes of either kind, and bare', () => {
+    const agents = tasks('Fix "auth" bug', "Check users' emails")
+
+    for (const quote of ['"', "'", '']) {
+      expect(splitAsk(`${quote}Fix "auth" bug${quote} stop`, agents)).toEqual(sent('id-1', 'Fix "auth" bug', 'stop'))
+      expect(splitAsk(`${quote}Check users' emails${quote} stop`, agents)).toEqual(
+        sent('id-2', "Check users' emails", 'stop'),
+      )
+    }
+  })
+
+  test('a name in quotes that nobody has is not cut at a quote inside it', () => {
+    // A slip in the name: this is not `Fix` told `auht" bug" please stop`.
+    expect(splitAsk('"Fix "auht" bug" please stop', tasks('Fix', 'Fix "auth" bug'))).toEqual({ kind: 'none' })
+    expect(splitAsk("'scout's dcos' please stop", tasks('scout', "scout's docs"))).toEqual({ kind: 'none' })
+  })
+
+  test('quotes in the message stay in the message', () => {
+    expect(splitAsk('"api" "docs" are gone', tasks('api', 'docs'))).toEqual(sent('id-1', 'api', '"docs" are gone'))
+    expect(splitAsk('"api" "the plan" is bad', tasks('api', 'api"'))).toEqual(sent('id-1', 'api', '"the plan" is bad'))
+    expect(splitAsk("'api' it's bad, isn't it?", tasks('api'))).toEqual(sent('id-1', 'api', "it's bad, isn't it?"))
+  })
+
+  test('a name that opens with a quote of its own may be typed bare, but only whole', () => {
+    const agents = tasks('"Not found" page copy')
+
+    expect(splitAsk('"Not found" page copy please stop', agents)).toEqual(
+      sent('id-1', '"Not found" page copy', 'please stop'),
+    )
+    expect(splitAsk('"Not found" please stop', agents)).toEqual({ kind: 'none' })
+  })
+})
+
+describe('splitAsk, whatever is typed', () => {
+  test('a whole name reaches its own agent or lists it, and never reaches another', () => {
+    const short = ['api', 'API', 'api docs', 'api docs writer', 'api, docs', 'api #1', 'api #2', "api's docs"]
+    const pool = [...short, WHOLE, ALIKE]
+    let lines = 0
+
+    for (const first of pool) {
+      for (const second of pool) {
+        for (const third of pool) {
+          const agents = tasks(first, second, third)
+
+          for (const { id, name, full = [] } of agents) {
+            for (const spelled of [name, ...full]) {
+              for (const quote of ['', '"', "'"]) {
+                const found = splitAsk(`${quote}${spelled}${quote} zzz`, agents)
+
+                lines += 1
+
+                if (found.kind === 'many') {
+                  expect([name, `${name} #1`].some(shown => found.names.includes(shown))).toBe(true)
+                } else {
+                  expect(found).toEqual(sent(id, name, 'zzz'))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(lines).toBeGreaterThan(9000)
+  })
+
+  test('a very long message does not hold the command up', () => {
+    const agents = tasks(...Array.from({ length: 400 }, (_, index) => `Review the auth flow, part ${index}`))
+    const name = 'Review the auth flow, part 7'
+    // Pasted JSON has thousands of quotes and no space: each was once tried as the end of the name.
+    const json = '{"a":"b"}'.repeat(11_000)
+    const messages = [json, 'word '.repeat(20_000), `${'!'.repeat(100_000)}x`, ' #1'.repeat(33_000)]
+
+    for (const message of messages) {
+      for (const line of [`"${name}" ${message}`, `${name} ${message}`, message]) {
+        const startedAt = Date.now()
+
+        splitAsk(line, agents)
+        expect(Date.now() - startedAt).not.toBeGreaterThan(1000)
+      }
+    }
+
+    expect(splitAsk(`"${name}" ${json}`, agents)).toEqual(sent('id-8', name, json))
   })
 })
 
@@ -756,6 +1058,18 @@ describe('askText', () => {
 
   test('removes an escape character and keeps a newline inside the message', () => {
     expect(askText('stop\u001b now\r\nthen report\u0000 back')).toBe(`${prefix}stop now\nthen report back`)
+  })
+
+  test('a carriage return alone is a line break, and glues no words together', () => {
+    expect(askText('do not\rdelete it')).toBe(`${prefix}do not\ndelete it`)
+  })
+
+  test('the length is always that of what is sent', () => {
+    for (const message of ['stop', '  stop\r\nnow ', 'a\u0000b', '\u{1f600} ok', '\u{1f600}'.repeat(MESSAGE_MAX + 1)]) {
+      expect(messageLength(message)).toBe(Array.from(askText(message)).length - prefix.length)
+    }
+
+    expect(messageLength('\u{1f600}'.repeat(MESSAGE_MAX + 1))).toBe(MESSAGE_MAX + 1)
   })
 })
 

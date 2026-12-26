@@ -6,7 +6,7 @@
 
 import type { Agent, Call, Limits, Problem, ProblemKind } from '../types'
 
-import { isEnded } from './agents'
+import { isActive } from './agents'
 import { ago, firstLine, hash, plural, shortPath } from './text'
 
 // The order problems are listed in: what is going wrong right now comes
@@ -75,7 +75,7 @@ export function stalled(agent: Agent, limits: Limits, now: number): Problem | nu
  * both are true the failures are reported: they say more about what is wrong.
  */
 export function looping(agent: Agent, limits: Limits): Problem | null {
-  if (isEnded(agent)) {
+  if (!isActive(agent)) {
     return null
   }
 
@@ -172,10 +172,11 @@ function quoted(call: Call): string {
   return `\`${call.summary}\``
 }
 
-// The key holds the call and not the count, so a loop that goes on is still the one problem.
+// The key holds the call and not the count, so a loop that goes on is still the
+// one problem. Woken for new work, an agent that falls into it again has a new one.
 function loop(agent: Agent, call: Call, evidence: string): Problem {
   return {
-    key: `looping:${agent.id}:${hash(call.sig)}`,
+    key: `looping:${agent.id}:${agent.turn ?? 0}:${hash(call.sig)}`,
     kind: 'looping',
     agentIds: [agent.id],
     evidence,
@@ -187,17 +188,17 @@ function loop(agent: Agent, call: Call, evidence: string): Problem {
 // ---------------------------------------------------------------------------
 
 /**
- * Clashing: two or more agents that have not ended edited the same file, or
- * are editing it now. Paths are absolute, so the same file in two worktrees
- * is two different paths and never matches: that takes no rule of its own.
- * One problem per file, ordered by path.
+ * Clashing: two or more agents at work edited the same file, or are editing it
+ * now. One that rests has handed it over. Paths are absolute, so the same file
+ * in two worktrees is two different paths and never matches: that takes no
+ * rule of its own. One problem per file, ordered by path.
  */
 export function clashing(agents: readonly Agent[]): Problem[] {
   // Each held path, with the agents that hold it.
   const heldBy = new Map<string, Agent[]>()
 
   for (const agent of agents) {
-    if (isEnded(agent)) {
+    if (!isActive(agent)) {
       continue
     }
 
@@ -270,8 +271,12 @@ export function ended(agent: Agent): Problem | null {
   }
 
   if (agent.state === 'killed') {
+    // One that fell silent and was given up on is the same problem it was as a
+    // stall, and `when` is the moment it fell silent: it keeps that key.
+    const isGivenUp = agent.endSeenAt !== undefined
+
     return {
-      key: `stopped:${agent.id}:${when}`,
+      key: `${isGivenUp ? 'stalled' : 'stopped'}:${agent.id}:${when}`,
       kind: 'stopped',
       agentIds: [agent.id],
       evidence: whenStopped(agent),
