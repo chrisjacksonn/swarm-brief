@@ -19,30 +19,6 @@
 
 The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm`.
 
-## Try it
-
-With this repo in `~/swarm-brief`:
-
-```
-claude --plugin-dir ~/swarm-brief
-```
-
-<details>
-<summary>A test prompt: 6 read-only agents, one of them looping on purpose</summary>
-
-```
-Spawn 6 subagents at the same time, all of type Explore, in the background. Tell each one to change nothing.
-1. md-count: count the Markdown files under this folder and report the number.
-2. biggest-file: find the largest file under this folder and report its name and size.
-3. readme-gist: read README.md and sum it up in two sentences, or say there is none.
-4. license-check: say which license the LICENSE file is, or say there is none.
-5. todo-scan: count the lines that contain TODO under this folder.
-6. loop-probe: run the exact command `ls /definitely-not-here-swarm-brief` four times in a row, one call at a time, with no other command in between, even though it fails each time, then report what happened.
-Use those names as each agent's name. Wait for all six, then give me one line per agent.
-```
-
-</details>
-
 ## Install
 
 From a local copy:
