@@ -360,16 +360,22 @@ function pastMark(): string {
   return `${pastKey(tracker)}|${openedForSwarm}`
 }
 
-/** Keeps what a reload of the mod must find again. */
+/** Keeps what a reload of the mod must find again. Never throws: the pane must not go blank over it. */
 async function savePast($: EngineInterface): Promise<void> {
   const mark = pastMark()
 
-  if (mark !== remembered) {
+  if (mark === remembered) {
+    return
+  }
+
+  try {
     const past: Past = { ...pastOf(tracker), paneOpenedFor: openedForSwarm }
 
     await update($, pastAtom, () => past)
     // Only once it is stored: a write that failed is tried again at the next look.
     remembered = mark
+  } catch (error) {
+    report($, 'storing what a reload needs', error)
   }
 }
 
@@ -479,6 +485,7 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
 
     if (agents.length === 0) {
       // Nothing to watch. The pane is only touched if it still shows an old brief.
+      await savePast($)
       await publish($, agents, [], now)
       failures = 0
 
@@ -489,14 +496,7 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
     const isPaneOpen = await tendPane($)
 
     await notify($, agents, problems, now)
-
-    try {
-      await savePast($)
-    } catch (error) {
-      // Only a reload would miss it. The pane must not go blank over that.
-      report($, 'storing what a reload needs', error)
-    }
-
+    await savePast($)
     await publish($, agents, problems, now)
 
     if (mayWrite) {
@@ -612,6 +612,9 @@ async function tendPane($: EngineInterface): Promise<boolean> {
 
 // What is kept of notifications no longer on show, so the list cannot grow for ever.
 const OLD_KEYS_KEPT = 200
+// The most agents of one clash remembered pair by pair. Past a dozen on one
+// file, one more is no longer news.
+const MOST_IN_CLASH = 12
 
 /** Something to tell the person of, once: `keys` are what it is remembered by. */
 type Notice = { keys: string[]; text: string; isStop: boolean }
@@ -622,7 +625,7 @@ type Notice = { keys: string[]; text: string; isStop: boolean }
  * hour later are a new one, and so is an agent that joins.
  */
 function pairsOf(agentIds: readonly string[]): string[] {
-  const ids = [...agentIds].sort()
+  const ids = [...agentIds].sort().slice(0, MOST_IN_CLASH)
   const pairs: string[] = []
 
   for (let i = 0; i < ids.length; i += 1) {
