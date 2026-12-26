@@ -13,8 +13,8 @@
 
 | You type | What happens |
 | --- | --- |
-| `/swarm` | Opens the pane |
-| `/swarm <agent name>` | Three to five lines on that agent |
+| `/swarm` | Sums up the whole swarm in a live pane: who needs you, what looks wrong, what finished |
+| `/swarm <agent name>` | Sums up that one agent in a few lines |
 | `/swarm ask <agent name> <message>` | Sends that agent your message |
 
 The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm`.
