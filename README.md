@@ -21,15 +21,6 @@ The pane also opens by itself at 4 running subagents if the terminal is at least
 
 ## Install
 
-From a local copy:
-
-```
-claude plugin marketplace add ~/swarm-brief
-claude plugin install swarm-brief@swarm-brief
-```
-
-Or from GitHub:
-
 ```
 claude plugin install swarm-brief --marketplace chrisjacksonn/swarm-brief
 ```
