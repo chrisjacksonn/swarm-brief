@@ -5,19 +5,41 @@ import type { ElementTable, RenderElement } from 'claude-code'
 import type { Brief, Line } from '../types'
 
 import { headed } from './brief'
+import { rowsOf } from './text'
 
 /** The elements the pane draws with: the table of every surface has these three. */
 export type PaneElements = Pick<ElementTable, 'Box' | 'Text' | 'Button'>
 
+/** Where the pane is drawn, and which of its lines the person opened. */
+export type PaneView = {
+  surface: string
+  /** Cells across the pane's body. */
+  columns: number
+  open: readonly string[]
+  onToggle: (key: string) => unknown
+}
+
+// The rows a line takes until it is opened.
+const CLOSED_ROWS = 2
+// The most opened lines remembered: far more than anyone keeps open at once.
+const MAX_OPEN = 60
+
+/** The opened lines after a press on one: opened, or closed again. */
+export function toggled(open: readonly string[], key: string): string[] {
+  return open.includes(key) ? open.filter(one => one !== key) : [...open, key].slice(-MAX_OPEN)
+}
+
 /**
  * The pane's whole tree, top to bottom: the counts, each section that has
  * lines, the read, the stale note, then the Caught up button beside the
- * brief's own token use. With no agents yet, one dim line.
+ * brief's own token use. With no agents yet, one dim line. A line too long
+ * for its two rows opens in full on a click, and closes on the next.
  */
 export function drawPane(
   ui: PaneElements,
   brief: Brief | null,
   onCaughtUp: () => unknown,
+  view: PaneView,
 ): RenderElement {
   const { Box, Text, Button } = ui
 
@@ -60,10 +82,10 @@ export function drawPane(
         // The part that scrolls when a large swarm does not fit. What stands
         // above and below it stays in place.
         <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
-          {section(ui, needsTitle, brief.needs)}
-          {section(ui, problemsTitle, brief.problems)}
-          {section(ui, workingTitle, brief.working)}
-          {section(ui, sinceTitle, brief.since)}
+          {section(ui, view, 'needs', needsTitle, brief.needs)}
+          {section(ui, view, 'problems', problemsTitle, brief.problems)}
+          {section(ui, view, 'working', workingTitle, brief.working)}
+          {section(ui, view, 'since', sinceTitle, brief.since)}
         </Box>
       )}
       {brief.read !== null && <Text>{brief.read}</Text>}
@@ -84,21 +106,60 @@ export function drawPane(
   )
 }
 
-/** One section: its header and a row per line. Nothing at all when it is empty. */
-function section(ui: PaneElements, title: RenderElement, lines: readonly Line[]): RenderElement[] {
+/** One section: its header and its lines. Nothing at all when it is empty. */
+function section(
+  ui: PaneElements,
+  view: PaneView,
+  id: string,
+  title: RenderElement,
+  lines: readonly Line[],
+): RenderElement[] {
   if (lines.length === 0) {
     return []
   }
 
-  return [title, ...lines.map(line => row(ui, line))]
+  const seen = new Map<string, number>()
+
+  return [
+    title,
+    ...lines.map(line => {
+      // One agent may have two lines in a section, and each needs a key of its own.
+      const count = (seen.get(line.who) ?? 0) + 1
+
+      seen.set(line.who, count)
+
+      return row(ui, view, `${id}:${line.who}${count > 1 ? `:${count}` : ''}`, line)
+    }),
+  ]
 }
 
-/** One line: who in bold, then what is said. Two rows at most, so a narrow pane stays short. */
-function row({ Text }: PaneElements, line: Line): RenderElement {
-  return (
-    <Text maxLines={2}>
+/** One line: who in bold, then what is said. One that does not fit is a button that opens it. */
+function row({ Box, Text, Button }: PaneElements, view: PaneView, key: string, line: Line): RenderElement {
+  const words = (text: string, maxLines?: number) => (
+    <Text maxLines={maxLines}>
       <Text weight="bold">{line.who}</Text>
-      {`: ${line.text}`}
+      {`: ${text}`}
     </Text>
+  )
+
+  // The other surfaces draw a button's label alone, so there a line shows all of its text at once.
+  if (view.surface !== 'terminal' && view.surface !== 'desktop') {
+    return words(line.text)
+  }
+
+  // Three cells at the right are the scrollbar's, one at the left is the
+  // button's own mark. One to spare: a line that may be cut can be opened.
+  const isCut = line.full !== undefined || rowsOf(`${line.who}: ${line.text}`, view.columns - 5) > CLOSED_ROWS
+
+  if (!isCut) {
+    return <Box paddingLeft={1}>{words(line.text, CLOSED_ROWS)}</Box>
+  }
+
+  return (
+    <Button key={key} plain onPress={() => view.onToggle(key)}>
+      <Box flexDirection="column">
+        {view.open.includes(key) ? words(line.full ?? line.text) : words(line.text, CLOSED_ROWS)}
+      </Box>
+    </Button>
   )
 }

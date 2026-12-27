@@ -82,6 +82,8 @@ export type Ask = {
   id: string
   /** Plain words: `wants to run git push`, `asks "Drop the table?"`. */
   what: string
+  /** The same with nothing left out, where `what` had to be cut. */
+  full?: string
   /** When the ask opened. */
   since: number
   /** True for one kept across a reload, whose own end may have been missed. */
@@ -257,8 +259,13 @@ export type Tokens = { calls: number; input: number; output: number }
 // What `$.state` holds for the mod (survives a hot reload)
 // ---------------------------------------------------------------------------
 
-/** One row of the pane: `who: text`. */
-export type Line = { who: string; text: string }
+/** One line of the pane: `who: text`. */
+export type Line = {
+  who: string
+  text: string
+  /** What an opened line says instead, where there is more to say than `text`. */
+  full?: string
+}
 
 /** Everything the pane draws, already in words. */
 export type Brief = {
@@ -380,6 +387,8 @@ declare module 'claude-code' {
       brief: Shaped<Brief>
       memo: Shaped<Memo>
       past: Shaped<Past>
+      /** The keys of the lines the person opened by a click. */
+      open: Shaped<string[]>
     }
   }
 }

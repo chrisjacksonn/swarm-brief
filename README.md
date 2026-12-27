@@ -19,7 +19,7 @@
 
 The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm-brief`.
 
-Agents that are simply working are listed with what they are doing right now.
+Agents that are simply working are listed with what they are doing right now. Click a line that is cut short to read all of it.
 
 ## Install
 

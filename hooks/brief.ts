@@ -3,7 +3,7 @@
 import type { Agent, Brief, Limits, Line, Memo, Problem, ProblemKind } from '../types'
 
 import { finishedAt, nameAgents, openAsks, outcome } from './agents'
-import { ago, clean, firstLine, kilo, plural } from './text'
+import { ago, allLines, clean, firstLine, kilo, plural } from './text'
 import { fingerprint } from './written'
 
 export type BriefInput = {
@@ -29,6 +29,8 @@ const MOST_LINES = 40
 
 // A backstop: an ask or a piece of evidence should arrive far shorter than this.
 const MAX_DETAIL = 200
+// The most an opened line says.
+const MAX_FULL = 600
 // The room the names at the start of a line may take, so that what follows them still shows.
 const NAMES_ROOM = 50
 // What the model writes for an agent whose data did not say what it found.
@@ -192,6 +194,11 @@ function countsLine(agents: readonly Agent[], limits: Limits, now: number): stri
   return `${plural(agents.length, 'agent', 'agents')}: ${parts.join(', ')}`
 }
 
+/** A line, with what it says when opened if that is more. */
+function line(who: string, text: string, full: string): Line {
+  return full.length > text.length ? { who, text, full } : { who, text }
+}
+
 /** One line per open ask of any active agent, the longest wait first. */
 function needLines(agents: readonly Agent[], names: Names, limits: Limits, now: number): Line[] {
   const waiting = agents.flatMap(agent =>
@@ -200,10 +207,15 @@ function needLines(agents: readonly Agent[], names: Names, limits: Limits, now: 
 
   return waiting
     .sort((a, b) => a.ask.since - b.ask.since)
-    .map(({ who, ask }) => ({
-      who,
-      text: `${clean(ask.what, MAX_DETAIL)} (${ago(now - ask.since)})`,
-    }))
+    .map(({ who, ask }) => {
+      const age = ago(now - ask.since)
+
+      return line(
+        who,
+        `${clean(ask.what, MAX_DETAIL)} (${age})`,
+        `${clean(ask.full ?? ask.what, MAX_FULL)} (${age})`,
+      )
+    })
 }
 
 /** One line per problem worth showing, in the order the checks gave them. */
@@ -325,12 +337,12 @@ function sinceLines(
 
   // Only a line that will be drawn is made: an answer is long, and there may be hundreds.
   const shown = entries.slice(0, max).map(entry => {
-    const said = entry.finding ?? firstLine(finished.get(entry.ids[0] ?? '')?.answer, 100)
+    const answer = finished.get(entry.ids[0] ?? '')?.answer
+    const said = entry.finding ?? firstLine(answer, 100)
+    // Opened, an agent speaks for itself. A finding of several has no one answer to show.
+    const full = entry.ids.length === 1 ? allLines(answer, MAX_FULL) : ''
 
-    return {
-      who: joinNames(entry.ids.map(id => nameOf(names, id)), 1),
-      text: said === '' ? 'finished' : said,
-    }
+    return line(joinNames(entry.ids.map(id => nameOf(names, id)), 1), said === '' ? 'finished' : said, full)
   })
 
   return { shown, more: entries.length - shown.length }
@@ -384,22 +396,22 @@ function workingLines(
   return agents
     .filter(agent => outcome(agent) === undefined && !flagged.has(agent.id) && openAsks(agent, limits, now).length === 0)
     .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))
-    .map(agent => ({ who: nameOf(names, agent.id), text: doingWords(agent, now) }))
+    .map(agent => line(nameOf(names, agent.id), doingWords(agent, now, 110), doingWords(agent, now, MAX_FULL)))
 }
 
 /** `searching "aurora failover time"`, with its age once that is worth saying. */
-function doingWords(agent: Agent, now: number): string {
+function doingWords(agent: Agent, now: number, room: number): string {
   if (agent.state === 'waiting') {
     return 'waiting on its own background work'
   }
 
   const call = agent.running[agent.running.length - 1]
-  const what = clean(call?.about ?? call?.summary ?? agent.doing?.what, 110)
+  const what = clean(call?.about ?? call?.summary ?? agent.doing?.what, room)
   const at = call?.startedAt ?? agent.doing?.at
 
   if (what === '' || at === undefined) {
     // Nothing seen of it yet, or not since a reload: then its task says the most.
-    return clean(agent.label, 110) || firstLine(agent.prompt, 110) || clean(agent.description, 110) || 'just started'
+    return clean(agent.label, room) || firstLine(agent.prompt, room) || clean(agent.description, room) || 'just started'
   }
 
   if (now - at < 60_000) {

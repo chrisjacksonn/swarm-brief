@@ -1578,6 +1578,29 @@ describe('describeCall', () => {
     expect(about({ command: 'npm test' })).toBeUndefined()
   })
 
+  test('what a command sets up first is left out, and what it does is kept', () => {
+    const about = (command: string) => describeCall(call('c1', 'Bash', { command }), '/repo', T0).about
+
+    expect(about("export GOFLAGS='-trimpath -p=3'\nW=memorydb\ncp -r base $W")).toBe('cp -r base $W')
+    expect(about('cd /a/b && export A=1 B="x y" && set -euo pipefail; git status')).toBe('git status')
+    expect(about('W=$(mktemp -d); ls "$W"')).toBe('ls "$W"')
+    // One that runs with a value set, or does nothing else, is the command itself.
+    expect(about('CI=1 npm test')).toBeUndefined()
+    expect(about('export A=1')).toBeUndefined()
+  })
+
+  test('an ask that had to be cut is kept whole beside it', () => {
+    const command = `git push origin ${'feature-branch '.repeat(12)}`.trim()
+    const t = spawned()
+
+    noteAsk(t, 'a1', call('c1', 'Bash', { command }), T0)
+    noteAsk(t, 'a1', call('c2', 'Bash', { command: 'git push' }), T0)
+
+    expect(agentOf(t).asks[0]?.what.length).toBeLessThan(110)
+    expect(agentOf(t).asks[0]?.full).toBe(`wants to run ${command}`)
+    expect(agentOf(t).asks[1]?.full).toBeUndefined()
+  })
+
   test('evidence keeps the command itself, whatever the description says', () => {
     const t = spawned()
 

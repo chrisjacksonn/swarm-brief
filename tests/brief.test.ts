@@ -400,7 +400,7 @@ describe('since you last looked', () => {
     expect(brief.since).toEqual([
       { who: 'blank', text: 'finished' },
       { who: 'silent', text: 'finished' },
-      { who: 'scout', text: 'Found two unused packages.' },
+      expect.objectContaining({ who: 'scout', text: 'Found two unused packages.' }),
     ])
     expect(brief.moreSince).toBe(0)
   })
@@ -482,7 +482,7 @@ describe('since you last looked', () => {
     const known = told(written([finding(['dep-scan'], 'Only lodash is behind.')]), [before])
 
     expect(build({ agents: [before], memo: known }).since).toEqual([
-      { who: 'dep-scan', text: 'Only lodash is behind.' },
+      { who: 'dep-scan', text: 'Only lodash is behind.', full: 'Only lodash is outdated.' },
     ])
     expect(findingFor(before, known)).toBe('Only lodash is behind.')
 
@@ -553,6 +553,46 @@ describe('since you last looked', () => {
     expect(brief.moreSince).toBe(0)
     expect(build({ agents: agents(45) }).since).toHaveLength(40)
     expect(build({ agents: agents(45) }).moreSince).toBe(5)
+  })
+})
+
+describe('what an opened line says', () => {
+  const full = (lines: readonly { full?: string }[]) => lines.map(line => line.full)
+
+  test('a finished agent says its whole answer, and only when that is more', () => {
+    const agents = [
+      finished('long', 1, { answer: '# Prices\n\nA gateway is $0.045 per hour.\n- Data is $0.045 per GB' }),
+      finished('short', 2, { answer: 'All good.' }),
+    ]
+
+    expect(full(build({ agents }).since)).toEqual([
+      'Prices; A gateway is $0.045 per hour. Data is $0.045 per GB',
+      undefined,
+    ])
+  })
+
+  test('a finding about several agents has no single answer to open', () => {
+    const agents = [finished('a', 1, { answer: 'One.\nTwo.' }), finished('b', 1, { answer: 'Three.\nFour.' })]
+    const memo = written([finding(['a', 'b'], 'Both agree.')])
+
+    expect(build({ agents, memo }).since).toEqual([{ who: 'a + b', text: 'Both agree.' }])
+  })
+
+  test('an agent at work says its whole command, and an ask its whole question', () => {
+    const long = `Check ${'every single target '.repeat(10)}`.trim()
+    const agents = [
+      named('busy', { doing: { what: long, at: NOW - 1000 } }),
+      asking('asker', 'wants to run git push', 2, {
+        asks: [{ id: 'c1', what: 'wants to run git pu\u2026', full: `wants to run ${long}`, since: NOW - 2 * MINUTE }],
+      }),
+    ]
+    const brief = build({ agents })
+
+    expect(brief.working[0]?.text.length).toBe(110)
+    expect(full(brief.working)).toEqual([long])
+    expect(full(brief.needs)).toEqual([`wants to run ${long} (2m)`])
+    // The printed brief keeps to the short lines.
+    expect(briefText(brief)).not.toContain(long)
   })
 })
 

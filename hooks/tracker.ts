@@ -25,6 +25,8 @@ const MAX_RECENT = 60
 const MAX_EDITED = 200
 // Characters kept of a final answer.
 const MAX_ANSWER = 4000
+// The most of a command or a question that is kept for a line the person opens.
+const MAX_FULL = 600
 // Past this many records the ended agents of earlier swarms are forgotten,
 // oldest first, until this many are left.
 const MAX_AGENTS = 400
@@ -139,8 +141,13 @@ export function describeCall(note: CallNote, cwd: string | undefined, now: numbe
 }
 
 /** What an agent is waiting on the person for, in plain words. */
-export function describeAsk(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
-  const said = sayAsk(tool, isRecord(input) ? input : {}, filled(cwd))
+export function describeAsk(
+  tool: string,
+  input: Record<string, unknown>,
+  cwd: string | undefined,
+  room = 90,
+): string {
+  const said = sayAsk(tool, isRecord(input) ? input : {}, filled(cwd), room)
 
   // An input that cannot be read still leaves the tool to name.
   return said === '' ? `wants to use ${toolName(tool)}` : said
@@ -186,15 +193,36 @@ const LONG_PATH = /(?:~|(?<![\w.~/]))(?:\/[\w@.+-]+){3,}/g
  * else the command with its long paths cut to their last part.
  */
 function aboutCommand(input: Record<string, unknown>): string {
-  const said = clean(input.description, 100)
+  const said = clean(input.description, MAX_FULL)
 
   if (said !== '') {
     return said
   }
 
-  const command = clean(withoutCd(input.command), 400)
+  const command = clean(withoutSetup(input.command), 2 * MAX_FULL)
 
-  return clean(command.replace(LONG_PATH, path => path.slice(path.lastIndexOf('/') + 1)), 100)
+  return clean(command.replace(LONG_PATH, path => path.slice(path.lastIndexOf('/') + 1)), MAX_FULL)
+}
+
+// What a command often opens with and that says nothing of what it does: a
+// change of folder, an `export A=b`, an `A=b` or a `set -e`, up to its end.
+const SETUP =
+  /^\s*(?:cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)|set\s+-\w+(?:\s+pipefail)?|(?:export\s+)?\w+=(?:"[^"]*"|'[^']*'|\$\([^()]*\)|[^\s;&|"'`()])*(?:[ \t]+\w+=(?:"[^"]*"|'[^']*'|\$\([^()]*\)|[^\s;&|"'`()])*)*)[ \t]*(?:&&|;|\n)\s*(?=\S)/
+
+/** A command from its first step that does something. */
+function withoutSetup(command: unknown): unknown {
+  if (typeof command !== 'string') {
+    return command
+  }
+
+  let rest = command.slice(0, 4 * MAX_FULL)
+
+  // A few steps at most: more than that is no longer how a command opens.
+  for (let step = 0; step < 8 && SETUP.test(rest); step++) {
+    rest = rest.replace(SETUP, '')
+  }
+
+  return rest
 }
 
 /** What a call does in a few words, or '' when its input does not say. */
@@ -227,21 +255,21 @@ function sayCall(tool: string, input: Record<string, unknown>, cwd: string | und
 }
 
 /** What a call asks the person for, or '' when its input does not say. */
-function sayAsk(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
+function sayAsk(tool: string, input: Record<string, unknown>, cwd: string | undefined, room: number): string {
   switch (tool) {
     case 'AskUserQuestion':
-      return sayQuestion(input)
+      return sayQuestion(input, room)
     case 'ExitPlanMode':
       return 'wants its plan approved'
     case 'Bash':
-      return phrase('wants to run', clean(input.command, 90))
+      return phrase('wants to run', clean(input.command, room))
     case 'Edit':
     case 'NotebookEdit':
     case 'Write':
     case 'Read':
       return phrase('wants to', fileAction(tool, input, cwd))
     case 'WebFetch':
-      return phrase('wants to fetch', clean(input.url, 90))
+      return phrase('wants to fetch', clean(input.url, room))
     case 'WebSearch':
       return quoted('wants to search the web for', clean(input.query, 70))
     default:
@@ -250,10 +278,10 @@ function sayAsk(tool: string, input: Record<string, unknown>, cwd: string | unde
 }
 
 /** The first of the questions an agent puts to the person, in its own words. */
-function sayQuestion(input: Record<string, unknown>): string {
+function sayQuestion(input: Record<string, unknown>, room: number): string {
   const questions: unknown[] = Array.isArray(input.questions) ? input.questions : []
   const first = questions[0]
-  const words = clean(isRecord(first) ? first.question : undefined, 90)
+  const words = clean(isRecord(first) ? first.question : undefined, room)
 
   if (words === '') {
     return 'asks a question'
@@ -934,7 +962,10 @@ function isFarewell(note: CallNote): boolean {
 /** Opens the ask of a call, once: asked again, it is still the same ask. */
 function openAsk(agent: Agent, note: CallNote, now: number): void {
   if (!agent.asks.some(ask => ask.id === note.id)) {
-    agent.asks.push({ id: note.id, what: describeAsk(note.tool, note.input, agent.cwd), since: now })
+    const what = describeAsk(note.tool, note.input, agent.cwd)
+    const full = describeAsk(note.tool, note.input, agent.cwd, MAX_FULL)
+
+    agent.asks.push({ id: note.id, what, ...(full !== what && { full }), since: now })
   }
 }
 

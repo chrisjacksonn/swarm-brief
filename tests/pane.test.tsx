@@ -6,7 +6,7 @@ import type { On } from 'claude-code'
 
 import type { Brief } from '../types'
 
-import { drawPane } from '../hooks/pane'
+import { drawPane, toggled } from '../hooks/pane'
 
 const PANE = {
   plugin: 'swarm-brief',
@@ -81,6 +81,9 @@ function stored(on: On, brief: Brief): void {
 }
 
 for (const surface of SURFACES) {
+  // The other two draw a button's label alone, so there a line is never cut.
+  const canOpen = surface === 'terminal' || surface === 'desktop'
+
   describe(`the pane on ${surface}`, () => {
     test('says so when there are no subagents yet, and offers no button', async $ => {
       const ui = await $.ui.mount({ ...PANE, surface })
@@ -94,7 +97,13 @@ for (const surface of SURFACES) {
 
     test('draws the same empty state when it is handed no brief at all', async ($, on) => {
       // The mod leaves a pane that is not its own to the engine, which this hook stands for.
-      on('ui.render', ($, e) => drawPane($.ui.resolve(e), null, () => undefined))
+      on('ui.render', ($, e) => drawPane($.ui.resolve(e), null, () => undefined, {
+          surface,
+          columns: 40,
+          open: [],
+          onToggle: () => undefined,
+        }),
+      )
 
       const ui = await $.ui.mount({ ...PANE, requestId: 'another-pane', surface })
 
@@ -109,12 +118,12 @@ for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...PANE, surface })
       const counts = await ui.find({ type: 'Text', text: /^24 agents/ })
       const need = await ui.find({ type: 'Text', text: /^dep-scan: / })
-      const button = await ui.find({ type: 'Button' })
+      const button = await ui.find({ type: 'Button', key: 'caught-up' })
 
       expect(counts?.text).toBe('24 agents: 15 done, 7 working, 2 need you')
       expect(counts?.props).toMatchObject({ weight: 'bold' })
       expect(need?.text).toBe('dep-scan: wants to run git push (2m)')
-      expect(need?.props).toMatchObject({ maxLines: 2 })
+      expect(need?.props.maxLines).toBe(canOpen ? 2 : undefined)
       expect(button?.key).toBe('caught-up')
       expect(button?.text).toBe('Caught up')
       await ui.unmount()
@@ -160,13 +169,14 @@ for (const surface of SURFACES) {
       const propsOf = async (text: string | RegExp) =>
         (await ui.find({ type: 'Text', text }))?.props ?? { missing: text }
       const read = await propsOf('Off track')
-      const boxes = await ui.findAll({ type: 'Box' })
+      // The boxes that hold one line each are not parts of the layout.
+      const boxes = (await ui.findAll({ type: 'Box' })).filter(box => !/^[a-z+ -]+: /.test(box.text))
 
       expect(await propsOf('NEEDS YOU')).toMatchObject({ weight: 'bold', color: 'warning' })
       expect(await propsOf('LOOKS WRONG')).toMatchObject({ weight: 'bold', color: 'error' })
       expect(await propsOf('SINCE YOU LAST LOOKED')).toMatchObject({ weight: 'bold', color: 'success' })
       expect(await propsOf(/^api-tests$/)).toMatchObject({ weight: 'bold' })
-      expect(await propsOf(/^api-tests: /)).toMatchObject({ maxLines: 2 })
+      expect((await propsOf(/^api-tests: /) as { maxLines?: number }).maxLines).toBe(canOpen ? 2 : undefined)
       expect(await propsOf('Written part is')).toMatchObject({ dimColor: true, color: 'warning' })
       // Small text at the bottom: dim, and a size step down where a surface has sizes.
       expect(await propsOf('brief: 3 calls')).toMatchObject({ dimColor: true, size: 'footnote' })
@@ -233,3 +243,76 @@ for (const surface of SURFACES) {
     })
   })
 }
+
+describe('a line that does not fit', () => {
+  const LONG = 'Work out when each write was confirmed, lost or left unknown, and say so in the notes'
+  const FULL = `${LONG}. Then check it against the log.`
+  const BUSY: Brief = {
+    ...QUIET,
+    working: [
+      { who: 'gif', text: `${LONG.slice(0, 60)}\u2026`, full: FULL },
+      { who: 'wide', text: LONG },
+      { who: 'docs', text: 'Read the guide' },
+    ],
+  }
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    test(`opens in full on a click and closes on the next, on ${surface}`, async ($, on) => {
+      stored(on, BUSY)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const line = async (who: string) => ui.find({ type: 'Text', text: new RegExp(`^${who}: `) })
+
+      expect((await line('gif'))?.text).toBe(`gif: ${LONG.slice(0, 60)}\u2026`)
+      expect((await line('gif'))?.props).toMatchObject({ maxLines: 2 })
+
+      await ui.press({ key: 'working:gif' })
+      expect((await line('gif'))?.text).toBe(`gif: ${FULL}`)
+      expect((await line('gif'))?.props.maxLines).toBeUndefined()
+      // Only the line that was clicked.
+      expect((await line('wide'))?.props).toMatchObject({ maxLines: 2 })
+
+      await ui.press({ key: 'working:gif' })
+      expect((await line('gif'))?.text).toBe(`gif: ${LONG.slice(0, 60)}\u2026`)
+      await ui.unmount()
+    })
+
+    test(`only a line that is cut can be clicked, on ${surface}`, async ($, on) => {
+      stored(on, BUSY)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const keys = async () => (await ui.findAll({ type: 'Button' })).map(button => button.key)
+
+      // `wide` holds all its text, but not in two rows of this pane.
+      expect(await keys()).toEqual(['working:gif', 'working:wide', 'caught-up'])
+      await ui.redraw({ ...PANE.props, bodyColumns: 120 })
+      expect(await keys()).toEqual(['working:gif', 'caught-up'])
+      await ui.unmount()
+    })
+  }
+
+  test('two lines about one agent open one at a time', async ($, on) => {
+    stored(on, { ...QUIET, problems: [{ who: 'api', text: LONG }, { who: 'api', text: `${LONG} again` }] })
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+    await ui.press({ key: 'problems:api:2' })
+
+    const rows = await ui.findAll({ type: 'Text', text: /^api: / })
+
+    expect(rows.map(row => row.props.maxLines)).toEqual([2, undefined])
+    await ui.unmount()
+  })
+
+  test('the list of opened lines stays short', () => {
+    let open: string[] = []
+
+    for (let i = 0; i < 200; i++) {
+      open = toggled(open, `working:agent-${i}`)
+    }
+
+    expect(open).toHaveLength(60)
+    expect(open.at(-1)).toBe('working:agent-199')
+    expect(toggled(['a', 'b'], 'a')).toEqual(['b'])
+  })
+})

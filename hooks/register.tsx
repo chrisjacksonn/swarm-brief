@@ -17,7 +17,7 @@ import {
   splitAsk,
 } from './commands'
 import type { Named } from './commands'
-import { drawPane } from './pane'
+import { drawPane, toggled } from './pane'
 import { pastKey, pastOf, rejoin, restorePast } from './past'
 import { clean, hash } from './text'
 import {
@@ -167,6 +167,9 @@ const memoAtom = atom({ plugin: 'swarm-brief', key: 'memo' } as const, EMPTY_MEM
 })
 const pastAtom = atom({ plugin: 'swarm-brief', key: 'past' } as const, EMPTY_PAST, {
   shape: 'past-2',
+})
+const openAtom = atom({ plugin: 'swarm-brief', key: 'open' } as const, [] as string[], {
+  shape: 'open-1',
 })
 
 // ---------------------------------------------------------------------------
@@ -1161,6 +1164,15 @@ async function caughtUp($: EngineInterface): Promise<void> {
   }
 }
 
+/** Opens a line of the pane that was cut short, or closes it again. */
+async function toggleLine($: EngineInterface, key: string): Promise<void> {
+  try {
+    await update($, openAtom, open => toggled(open, key))
+  } catch (error) {
+    report($, 'opening a line', error)
+  }
+}
+
 // ===========================================================================
 // The hooks. Every one that hears an agent's work only watches: it hands on
 // exactly what it was given and returns exactly what came back.
@@ -1386,7 +1398,12 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) =>
-    drawPane($.ui.resolve(e), await read($, briefAtom), () => caughtUp($)),
+    drawPane($.ui.resolve(e), await read($, briefAtom), () => caughtUp($), {
+      surface: e.surface,
+      columns: e.props.bodyColumns,
+      open: await read($, openAtom),
+      onToggle: key => toggleLine($, key),
+    }),
   ).catch(($, e) => {
     const { Text } = $.ui.resolve(e)
 

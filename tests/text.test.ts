@@ -2,6 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import {
   ago,
+  allLines,
   clean,
   clip,
   firstLine,
@@ -10,6 +11,7 @@ import {
   kilo,
   plural,
   resolvePath,
+  rowsOf,
   shortPath,
   stable,
 } from '../hooks/text'
@@ -210,5 +212,29 @@ describe('inWords', () => {
 
     loop.self = loop
     expect(inWords(loop, 100)).toMatch(/^round/)
+  })
+})
+
+describe('allLines', () => {
+  test('a whole answer reads as one line, without its Markdown', () => {
+    expect(allLines('## Result\n\n- **Lodash** is behind.\n- `ws` is not\n\nNothing else.', 200)).toBe(
+      'Result; Lodash is behind. ws is not; Nothing else.',
+    )
+    expect(allLines(undefined, 200)).toBe('')
+    expect(Array.from(allLines('word '.repeat(50) + '\n' + 'more '.repeat(5000), 300)).length).toBeLessThanOrEqual(300)
+  })
+})
+
+describe('rowsOf', () => {
+  test('counts the rows of a text that breaks at spaces', () => {
+    expect(rowsOf('one two', 10)).toBe(1)
+    expect(rowsOf('one two three', 10)).toBe(2)
+    expect(rowsOf('one two three four', 10)).toBe(2)
+    expect(rowsOf('x'.repeat(25), 10)).toBe(3)
+    expect(rowsOf('ab ' + 'x'.repeat(10), 10)).toBe(2)
+    // Wide characters take two cells each.
+    expect(rowsOf('\u4e2d'.repeat(6), 10)).toBe(2)
+    expect(rowsOf('', 10)).toBe(1)
+    expect(rowsOf('a b', 0)).toBe(2)
   })
 })

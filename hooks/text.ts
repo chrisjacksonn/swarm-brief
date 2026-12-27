@@ -81,6 +81,60 @@ export function firstLine(text: unknown, max: number): string {
   return ''
 }
 
+/** A whole text on one line, without its Markdown markers, up to `max` characters. */
+export function allLines(text: unknown, max: number): string {
+  if (typeof text !== 'string') {
+    return ''
+  }
+
+  let said = ''
+
+  for (const raw of text.split(/\r?\n/)) {
+    const line = BARE.test(raw) ? '' : clean(unmarked(raw), max)
+
+    if (line !== '') {
+      // What was a line of its own must not run into the next one.
+      said += said === '' ? line : `${/[.,:;!?]$/.test(said) ? ' ' : '; '}${line}`
+    }
+
+    if (said.length > max) {
+      break
+    }
+  }
+
+  return clip(said, max)
+}
+
+/**
+ * How many rows a text takes in a column this wide, breaking at spaces. A
+ * character outside the plain alphabets counts as two cells, so the answer is
+ * never too low.
+ */
+export function rowsOf(text: string, width: number): number {
+  const room = Math.max(1, width)
+  let rows = 1
+  let used = 0
+
+  for (const word of text.split(' ')) {
+    const cells = Array.from(word).reduce((sum, char) => sum + ((char.codePointAt(0) ?? 0) > 0x10ff ? 2 : 1), 0)
+
+    if (used > 0 && used + 1 + cells <= room) {
+      used += 1 + cells
+      continue
+    }
+
+    if (used > 0) {
+      rows += 1
+    }
+
+    // A word longer than a row runs on over the next ones.
+    rows += Math.max(0, Math.ceil(cells / room) - 1)
+    used = cells > room ? cells % room || room : cells
+  }
+
+  return rows
+}
+
 /** A line without the Markdown markers it opens with and the ones that wrap a text. */
 function unmarked(line: string): string {
   return line
