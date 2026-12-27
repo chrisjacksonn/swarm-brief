@@ -1566,7 +1566,7 @@ describe('describeCall', () => {
       'agent: Audit the auth flow',
     )
     expect(summary('WebFetch', { url: 'https://example.com/docs', prompt: 'What changed?' })).toBe(
-      'WebFetch https://example.com/docs',
+      'reading example.com/docs',
     )
     expect(summary('mcp__github__create_issue', { draft: true, title: 'Login fails on Safari' })).toBe(
       'mcp__github__create_issue Login fails on Safari',

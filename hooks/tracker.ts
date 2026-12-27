@@ -185,6 +185,10 @@ function sayCall(tool: string, input: Record<string, unknown>, cwd: string | und
       return phrase(tool, clean(input.pattern, 60))
     case 'Agent':
       return phrase('agent:', clean(input.description, 60))
+    case 'WebFetch':
+      return phrase('reading', clean(input.url, 90).replace(/^https?:\/\/(?:www\.)?/, ''))
+    case 'WebSearch':
+      return quoted('searching', clean(input.query, 80))
     case 'SubagentHandback':
       // The call an agent ends on. Its argument is the report itself, which is shown elsewhere.
       return 'handed back its report'
@@ -348,7 +352,10 @@ export function noteCallStart(t: Tracker, agentId: string, note: CallNote, now: 
   }
 
   if (!agent.running.some(call => call.id === note.id)) {
-    agent.running.push(describeCall(note, agent.cwd, now))
+    const call = describeCall(note, agent.cwd, now)
+
+    agent.running.push(call)
+    agent.doing = { what: call.summary, at: now }
     agent.lastActivityAt = now
 
     if (ASKERS.has(note.tool)) {
@@ -368,12 +375,21 @@ export function noteAsk(t: Tracker, agentId: string, note: CallNote, now: number
   }
 }
 
-/** A known agent was heard doing something that is tracked no further. */
-export function noteAlive(t: Tracker, agentId: string, now: number): void {
+/**
+ * A known agent was heard doing something that is tracked no further. `note`
+ * is the call, for a tool whose start is not heard in any other way.
+ */
+export function noteAlive(t: Tracker, agentId: string, now: number, note?: CallNote): void {
   const agent = t.agents.get(agentId)
 
-  if (agent !== undefined) {
-    agent.lastActivityAt = now
+  if (agent === undefined) {
+    return
+  }
+
+  agent.lastActivityAt = now
+
+  if (note !== undefined) {
+    agent.doing = { what: describeCall(note, agent.cwd, now).summary, at: now }
   }
 }
 
@@ -845,6 +861,7 @@ function startTurn(t: Tracker, agent: Agent, now: number, from: AgentState = age
   delete agent.endReason
   delete agent.turnEndedAt
   delete agent.answer
+  delete agent.doing
 
   if (agent.swarm < t.swarm) {
     agent.swarm = t.swarm

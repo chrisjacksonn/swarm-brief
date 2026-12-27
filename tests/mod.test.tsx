@@ -583,7 +583,8 @@ describe('problem checks, live', () => {
     const pane = await drawn($)
 
     expect(pane).toMatch(/api-docs: stalled, quiet for \d+m with no tool running/)
-    expect(pane).not.toMatch(/test-runner/)
+    expect(pane).not.toMatch(/test-runner: stalled/)
+    expect(pane).toMatch(/test-runner: npm test \(for \d+m\)/)
     expect(w.notified).toHaveLength(1)
     expect(w.notified[0]).toMatch(/api-docs: stalled/)
 
@@ -612,7 +613,7 @@ describe('problem checks, live', () => {
     const pane = await drawn($)
 
     expect(pane).toMatch(/lint-fixer \+ type-cleanup: clashing, both edited src\/format\.ts/)
-    expect(pane).not.toMatch(/tree-a/)
+    expect(pane).not.toMatch(/tree-a.*clashing/)
     expect(w.notified).toHaveLength(1)
   })
 
@@ -637,7 +638,7 @@ describe('problem checks, live', () => {
     const pane = await drawn($)
 
     expect(pane).toMatch(/reader: looping, made the same call 4 times: `cat notes.txt`/)
-    expect(pane).not.toMatch(/fixer/)
+    expect(pane).not.toMatch(/fixer: looping/)
     expect(w.notified).toHaveLength(1)
   })
 
@@ -873,7 +874,9 @@ describe('problem checks, live', () => {
     const pane = await drawn($)
 
     // Not stalled: it was heard from every minute. And no ask is listed that nothing would ever close.
-    expect(pane).not.toMatch(/researcher/)
+    expect(pane).not.toMatch(/researcher: stalled/)
+    // What it searches for is all there is to say of it, and it is said.
+    expect(pane).toMatch(/researcher: searching "release notes 6"/)
     expect(pane).not.toMatch(/NEEDS YOU/)
   })
 
@@ -1962,6 +1965,8 @@ describe('a reload of the mod', () => {
       sinceTitle: '',
       since: [],
       moreSince: 0,
+      working: [],
+      moreWorking: 0,
       read: null,
       stale: null,
       footer: null,
@@ -1970,7 +1975,7 @@ describe('a reload of the mod', () => {
 
     on('state.get', (_, e, next) =>
       isOld && e.plugin === 'swarm-brief' && e.key === 'brief'
-        ? { value: { value: { shape: 'brief-1', value: old }, version: 1 } }
+        ? { value: { value: { shape: 'brief-2', value: old }, version: 1 } }
         : next(e),
     )
     on('state.set', (_, e, next) => {

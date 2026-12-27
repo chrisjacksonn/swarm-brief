@@ -30,6 +30,10 @@ export type BriefInput = {
 // to 15 rows. What does not fit is counted in the header, and /swarm-brief prints it.
 const PANE_LINES = 3
 
+// The lines all sections share. What the others leave is for the agents that
+// are simply at work: seven of them in a calm swarm, none in a full brief.
+const SHARED_LINES = 7
+
 // A backstop: an ask or a piece of evidence should arrive far shorter than this.
 const MAX_DETAIL = 200
 // The room the names at the start of a line may take, so that what follows them still shows.
@@ -61,6 +65,11 @@ export function buildBrief(input: BriefInput): Brief {
   const needs = cap(needLines(agents, names, limits, now), max)
   const wrong = cap(problemLines(input.problems, agents, names, memo.since), max)
   const since = sinceLines(agents, names, memo, max)
+  const taken = needs.shown.length + wrong.shown.length + since.shown.length
+  const working = cap(
+    workingLines(current, input.problems, names, limits, now),
+    input.maxLines ?? Math.max(0, SHARED_LINES - taken),
+  )
   const counts = countsLine(current, limits, now)
   // The read speaks of the swarm as it was counted then: new agents alone make it old.
   const isCurrent = input.isWrittenCurrent !== false && memo.written?.counts === counts
@@ -76,6 +85,8 @@ export function buildBrief(input: BriefInput): Brief {
     sinceTitle: since.shown.length > 0 ? `Since you last looked (${ago(now - memo.since)} ago)` : '',
     since: since.shown,
     moreSince: since.more,
+    working: working.shown,
+    moreWorking: working.more,
     read: readLine(memo, isCurrent, troubleWords(needs, wrong), now),
     stale: staleNote(memo, now),
     footer: footerLine(memo),
@@ -93,6 +104,7 @@ export function briefText(brief: Brief): string {
     ...sectionText('Needs you', brief.needs, brief.moreNeeds),
     ...sectionText('Looks wrong', brief.problems, brief.moreProblems),
     ...sectionText(brief.sinceTitle, brief.since, brief.moreSince),
+    ...sectionText('Working on', brief.working, brief.moreWorking),
   ]
 
   for (const closing of [brief.read, brief.stale, brief.footer]) {
@@ -366,6 +378,46 @@ function speaksFor(text: string, agent: Agent, memo: Memo): boolean {
   }
 
   return !(UNCLEAR.test(text) && firstLine(agent.answer, 100) !== '')
+}
+
+/**
+ * What each agent at work is doing, in the order they started. One that needs
+ * the person or looks wrong has its line further up already.
+ */
+function workingLines(
+  agents: readonly Agent[],
+  problems: readonly Problem[],
+  names: Names,
+  limits: Limits,
+  now: number,
+): Line[] {
+  const flagged = new Set(problems.flatMap(problem => problem.agentIds))
+
+  return agents
+    .filter(agent => outcome(agent) === undefined && !flagged.has(agent.id) && openAsks(agent, limits, now).length === 0)
+    .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))
+    .map(agent => ({ who: nameOf(names, agent.id), text: doingWords(agent, now) }))
+}
+
+/** `searching "aurora failover time"`, with its age once that is worth saying. */
+function doingWords(agent: Agent, now: number): string {
+  if (agent.state === 'waiting') {
+    return 'waiting on its own background work'
+  }
+
+  const call = agent.running[agent.running.length - 1]
+  const what = clean(call?.summary ?? agent.doing?.what, 110)
+  const at = call?.startedAt ?? agent.doing?.at
+
+  if (what === '' || at === undefined) {
+    return clean(agent.label, 110) || 'no tool used yet'
+  }
+
+  if (now - at < 60_000) {
+    return what
+  }
+
+  return call === undefined ? `${what} (${ago(now - at)} ago)` : `${what} (for ${ago(now - at)})`
 }
 
 /** What is wrong right now, in a few words, or '' when nothing is. */

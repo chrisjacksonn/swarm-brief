@@ -45,6 +45,11 @@ export function drawPane(
       {headed(brief.sinceTitle.toUpperCase(), brief.moreSince)}
     </Text>
   )
+  const workingTitle = (
+    <Text weight="bold" color="suggestion">
+      {headed('WORKING ON', brief.moreWorking)}
+    </Text>
+  )
 
   return (
     <Box flexDirection="column">
@@ -52,6 +57,7 @@ export function drawPane(
       {section(ui, needsTitle, brief.needs)}
       {section(ui, problemsTitle, brief.problems)}
       {section(ui, sinceTitle, brief.since)}
+      {section(ui, workingTitle, brief.working, 1)}
       {brief.read !== null && <Text>{brief.read}</Text>}
       {brief.stale !== null && (
         <Text dimColor color="warning">
@@ -71,18 +77,18 @@ export function drawPane(
 }
 
 /** One section: its header and a row per line. Nothing at all when it is empty. */
-function section(ui: PaneElements, title: RenderElement, lines: readonly Line[]): RenderElement[] {
+function section(ui: PaneElements, title: RenderElement, lines: readonly Line[], rows = 2): RenderElement[] {
   if (lines.length === 0) {
     return []
   }
 
-  return [title, ...lines.map(line => row(ui, line))]
+  return [title, ...lines.map(line => row(ui, line, rows))]
 }
 
-/** One line: who in bold, then what is said. Two rows at most, so a narrow pane stays short. */
-function row({ Text }: PaneElements, line: Line): RenderElement {
+/** One line: who in bold, then what is said. A row or two at most, so a narrow pane stays short. */
+function row({ Text }: PaneElements, line: Line, rows: number): RenderElement {
   return (
-    <Text maxLines={2}>
+    <Text maxLines={rows}>
       <Text weight="bold">{line.who}</Text>
       {`: ${line.text}`}
     </Text>

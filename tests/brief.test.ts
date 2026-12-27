@@ -571,6 +571,55 @@ describe('since you last looked', () => {
   })
 })
 
+describe('working on', () => {
+  const call = (summary: string, minutes: number) => ({
+    id: `call-${summary}`,
+    tool: 'Bash',
+    sig: summary,
+    summary,
+    startedAt: NOW - minutes * MINUTE,
+  })
+
+  test('says what each agent at work is doing, in the order they started', () => {
+    const agents = [
+      named('prices', { startedAt: 3, doing: { what: 'searching "nat gateway price"', at: NOW - 1000 } }),
+      named('docdb', { startedAt: 1, doing: { what: 'reading docs.aws.amazon.com/documentdb', at: NOW - 4 * MINUTE } }),
+      named('go-drivers', { startedAt: 2, running: [call('go test ./...', 3)] }),
+      named('fresh', { startedAt: 4 }),
+      named('lead', { startedAt: 5, state: 'waiting' }),
+    ]
+
+    expect(build({ agents }).working).toEqual([
+      { who: 'docdb', text: 'reading docs.aws.amazon.com/documentdb (4m ago)' },
+      { who: 'go-drivers', text: 'go test ./... (for 3m)' },
+      { who: 'prices', text: 'searching "nat gateway price"' },
+      { who: 'fresh', text: 'no tool used yet' },
+      { who: 'lead', text: 'waiting on its own background work' },
+    ])
+  })
+
+  test('leaves out who is done, needs the person or looks wrong: those have a line already', () => {
+    const agents = [finished('scout', 1), asking('deployer', 'wants to run git push', 1), named('auth-tests'), named('busy')]
+    const problems = [problem('looping', ['auth-tests'], '`npm test` failed 4 times in a row')]
+
+    expect(build({ agents, problems }).working.map(line => line.who)).toEqual(['busy'])
+  })
+
+  test('takes the room the other sections leave, and says how many more there are', () => {
+    const busy = several(10, i => named(`busy-${i}`, { startedAt: i }))
+    const done = several(6, i => finished(`done-${i}`, 1))
+    const waiting = several(5, i => asking(`asker-${i}`, 'wants to run git push', 1))
+    const problems = busy.slice(0, 3).map(one => problem('looping', [one.name ?? ''], '`npm test` failed 4 times in a row'))
+    const shape = (brief: Brief) => [brief.working.length, brief.moreWorking]
+
+    expect(shape(build({ agents: busy }))).toEqual([7, 3])
+    expect(shape(build({ agents: [...busy, ...done] }))).toEqual([4, 6])
+    // A full brief has none to spare, so it stays as short as it was.
+    expect(shape(build({ agents: [...busy, ...done, ...waiting], problems }))).toEqual([0, 7])
+    expect(shape(build({ agents: [...busy, ...done], maxLines: 40 }))).toEqual([10, 0])
+  })
+})
+
 describe('names', () => {
   test('no raw agent id reaches the brief when agents have no names', () => {
     const id = {
@@ -771,7 +820,7 @@ describe('briefText', () => {
   test('empty sections are left out whole', () => {
     const text = briefText(build({ agents: [named('busy')] }))
 
-    expect(text).toBe('1 agent: 0 done, 1 working, 0 need you')
+    expect(text).toBe('1 agent: 0 done, 1 working, 0 need you\nWorking on:\n  busy: no tool used yet')
   })
 
   test('it holds every line the brief shows', () => {

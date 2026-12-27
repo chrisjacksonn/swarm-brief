@@ -136,6 +136,8 @@ export type Agent = {
   tokenCount: number
   /** Its progress summary from the engine, when it has one. */
   label?: string
+  /** The latest thing it was seen to do, in a few words, and when it began. */
+  doing?: { what: string; at: number }
   /** Tool calls in flight, oldest first. */
   running: Call[]
   /** Finished tool calls, oldest first, bounded. */
@@ -269,6 +271,9 @@ export type Brief = {
   sinceTitle: string
   since: Line[]
   moreSince: number
+  /** What each healthy agent at work is doing now, as far as there is room. */
+  working: Line[]
+  moreWorking: number
   /** The model's one-line read, or null when there is none. */
   read: string | null
   /** Set when the last model call failed: how old the written part is, and why. */

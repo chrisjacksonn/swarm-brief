@@ -46,6 +46,8 @@ const SAMPLE: Brief = {
     { who: 'docs', text: 'Rewrote the install guide.' },
   ],
   moreSince: 4,
+  working: [],
+  moreWorking: 0,
   read: 'Off track: two agents wait on you and one has stalled.',
   stale: 'Written part is 3m old (last call failed: overloaded 529)',
   footer: 'brief: 3 calls, 4.1k in / 950 out tokens',
@@ -62,6 +64,8 @@ const QUIET: Brief = {
   sinceTitle: 'Since you last looked (2m ago)',
   since: [{ who: 'docs', text: 'Rewrote the install guide.' }],
   moreSince: 0,
+  working: [],
+  moreWorking: 0,
   read: null,
   stale: null,
   footer: null,
@@ -71,7 +75,7 @@ const QUIET: Brief = {
 function stored(on: On, brief: Brief): void {
   on('state.get', (_, e, next) =>
     e.plugin === 'swarm-brief' && e.key === 'brief'
-      ? { value: { value: { shape: 'brief-1', value: brief }, version: 1 } }
+      ? { value: { value: { shape: 'brief-2', value: brief }, version: 1 } }
       : next(e),
   )
 }
@@ -204,7 +208,7 @@ for (const surface of SURFACES) {
 
       let shown = FULL
 
-      on('state.get', () => ({ value: { value: { shape: 'brief-1', value: shown }, version: 1 } }))
+      on('state.get', () => ({ value: { value: { shape: 'brief-2', value: shown }, version: 1 } }))
 
       const rows = async () => {
         const ui = await $.ui.mount({ ...PANE, surface })

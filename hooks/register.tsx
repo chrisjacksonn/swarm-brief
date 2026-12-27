@@ -138,6 +138,8 @@ const EMPTY_BRIEF: Brief = {
   sinceTitle: '',
   since: [],
   moreSince: 0,
+  working: [],
+  moreWorking: 0,
   read: null,
   stale: null,
   footer: null,
@@ -160,7 +162,7 @@ const EMPTY_PAST: Past = { swarm: 1, swarmEndedAt: null, agents: [], active: [],
 // Change a tag when the value's fields change: it declines what an earlier
 // version stored, which outlives a reload.
 const briefAtom = atom({ plugin: 'swarm-brief', key: 'brief' } as const, EMPTY_BRIEF, {
-  shape: 'brief-1',
+  shape: 'brief-2',
 })
 const memoAtom = atom({ plugin: 'swarm-brief', key: 'memo' } as const, EMPTY_MEMO, {
   shape: 'memo-2',
@@ -1057,7 +1059,7 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
     return 'No subagents yet. The brief fills in when agents start.'
   }
 
-  if (opened.isPlaced && brief.moreNeeds + brief.moreProblems + brief.moreSince === 0) {
+  if (opened.isPlaced && brief.moreNeeds + brief.moreProblems + brief.moreSince + brief.moreWorking === 0) {
     // The counts are the mod's own words. The pane beside them holds the rest.
     return brief.counts
   }
@@ -1298,7 +1300,10 @@ export const register: Register = on => {
 
     try {
       // Every call passes here, the web ones too: a sign the agent is at work.
-      noteAlive(tracker, agentId, nowMs())
+      // For those this is also the only word of what it is doing.
+      const input = !WATCHED.test(e.tool) && typeof e.input === 'object' && e.input !== null ? inputOf(e.input) : null
+
+      noteAlive(tracker, agentId, nowMs(), input === null ? undefined : { id: callId, tool: e.tool, input })
     } catch (error) {
       report($, 'noting a call', error)
     }
