@@ -213,13 +213,58 @@ function unmarked(line: string): string {
     .replace(CODE, '$1$2$3')
 }
 
+// What Claude Code calls a worktree, a run or an agent: `worktree-wf_7b708014-88b-18`.
+const ID = /^(?:worktree|agent|wf|task|toolu|run)[-_][\w-]*\d[\w-]*$/i
+// The same as one of the parts of data put in words.
+const ID_PART = /(^|; )(?:[a-z][\w ]{0,39}: )?(?:worktree|agent|wf|toolu)[-_][\w-]*\d[\w-]*(?=; |$)/gim
+// What stands before a value in data put in words: `problems: title: `.
+const LABELS = /^(?:[a-z][a-z0-9 ]{0,39}: )+/
+// Data put in words: `landed: true; fixed: ...`.
+const IS_DATA = /^[a-z][a-z0-9 ]{0,39}: .*?; [a-z][a-z0-9 ]{0,39}: /
+
+/** Text of an agent without the ids among its data. */
+export function withoutIds(text: string): string {
+  return text.replace(ID_PART, '$1').replace(/^(?:; )+/, '').replace(/(?:; ){2,}/g, '; ')
+}
+
+/**
+ * The line that says the most about an answer: its first one, or in data put
+ * in words the first part that reads like a sentence.
+ */
+export function headline(answer: string, max: number): string {
+  const text = withoutIds(answer)
+  const line = firstLine(text, max)
+
+  if (text === answer && !IS_DATA.test(line)) {
+    return line
+  }
+
+  for (const part of clean(text, 2000).split('; ')) {
+    const said = part.replace(LABELS, '')
+
+    if (said.split(' ').length > 2) {
+      return firstLine(said, max)
+    }
+  }
+
+  return line
+}
+
+/** `stopped early after 12m`, `looping, made the same call 4 times`. */
+export function problemWords(what: string, evidence: string): string {
+  return evidence === '' ? what : `${what}${/^(?:after|before) /.test(evidence) ? '' : ','} ${evidence}`
+}
+
 /**
  * Data as a person would read it: `$0.045 per hour; region: us-east-2`. The
  * first text needs no label: it is nearly always the result itself. Never throws, and stops once it has `max` characters.
  */
 export function inWords(value: unknown, max: number, depth = 0): string {
   if (typeof value === 'string') {
-    return clean(value, max)
+    const text = clean(value, max)
+
+    // The name of a worktree or an agent says nothing to a person.
+    return ID.test(text) ? '' : text
   }
 
   if (typeof value === 'number' || typeof value === 'boolean') {

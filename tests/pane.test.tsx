@@ -65,7 +65,7 @@ const SAMPLE: Brief = {
   healthy: '1 working fine  longest: memorydb, 4m',
   settled: ['mysql', 'checker', 'aurora', 'eventlog', 'intake', 'soak'].map((name, i) => part(name, 'fine', undefined, { isNew: i < 2 })),
   stale: 'Written part is 3m old (last call failed: overloaded 529)',
-  footer: 'brief: 3 calls, 4.1k in / 950 out tokens',
+  footer: 'brief so far: 5k tokens, 3 calls',
 }
 
 /** Stands for the engine's store: the brief the mod reads while it draws. */
@@ -110,7 +110,7 @@ for (const surface of SURFACES) {
         '1 working fine  longest: memorydb, 4m',
         'SETTLED',
         'Written part is 3m old',
-        'brief: 3 calls',
+        'brief so far: 5k tokens, 3 calls',
       ].map(words => drawn.indexOf(words))
 
       expect(order).not.toContain(-1)
@@ -289,6 +289,34 @@ describe('an opened row', () => {
     // What is drawn last is what a pane over its limit would lose.
     expect(await ui.find({ type: 'Button', key: 'caught-up' })).toBeDefined()
     await ui.unmount()
+  })
+})
+
+describe('an opened part', () => {
+  const opened = async ($: Engine, on: On, open: string[]) => {
+    const steps = [step('m1', 'attack 1', 'the row before is lost'), step('m2', 'fix 2', 'stopped early after 1m')]
+    const text = 'fix 2: stopped early, the wait for the lock\u2026'
+    const full = 'fix 2: stopped early, the wait for the lock never ended on the third run'
+
+    stored(on, { ...EMPTY, hasAgents: true, title: '2 agents', look: [part('mysql', text, steps, { full })] }, open)
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const drawn = await textsOf(ui)
+
+    await ui.unmount()
+
+    return drawn
+  }
+
+  test('says its headline in full, without the dots', async ($, on) => {
+    const drawn = await opened($, on, ['part:mysql'])
+
+    expect(drawn).toContain('fix 2: stopped early, the wait for the lock never ended on the third run')
+    expect(drawn.join('\n')).not.toContain('\u2026')
+  })
+
+  test('is cut while it is closed', async ($, on) => {
+    expect(await opened($, on, [])).toContain('fix 2: stopped early, the wait for the lock\u2026')
   })
 })
 

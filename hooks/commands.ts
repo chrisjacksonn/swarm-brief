@@ -4,7 +4,7 @@
 import type { Agent, Limits, Problem, ProblemKind } from '../types'
 
 import { isEnded, openAsks, outcome } from './agents'
-import { ago, clean, clip, firstLine } from './text'
+import { ago, clean, clip, firstLine, problemWords } from './text'
 
 // ---------------------------------------------------------------------------
 // What was typed after /swarm-brief
@@ -449,7 +449,7 @@ function stateWords(agent: Agent, limits: Limits, now: number): string {
 
   // The time parts of an end, left out when the end was not timed.
   const end = agent.endedAt === undefined ? '' : ` ${ago(now - agent.endedAt)} ago`
-  const work = agent.endedAt === undefined ? '' : `, after ${ago(agent.endedAt - agent.startedAt)} of work`
+  const work = agent.endedAt === undefined ? '' : `, after ${ago(agent.endedAt - agent.startedAt)}`
 
   switch (agent.state) {
     case 'running':
@@ -535,7 +535,7 @@ function checksLine(agent: Agent, problems: readonly Problem[]): string {
     .map(problem => {
       const evidence = clean(problem.evidence, LONG)
 
-      return evidence === '' ? KIND_WORDS[problem.kind] : `${KIND_WORDS[problem.kind]}, ${evidence}`
+      return problemWords(KIND_WORDS[problem.kind], evidence)
     })
 
   return found.length === 0 ? '' : `Checks: ${clip(found.join('; '), LONG)}`

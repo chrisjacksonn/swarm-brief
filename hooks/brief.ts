@@ -5,7 +5,19 @@ import type { Agent, Brief, Finding, Limits, Mark, Memo, Part, Problem, ProblemK
 import { finishedAt, nameAgents, openAsks, outcome } from './agents'
 import { placeAgents } from './parts'
 import type { Place } from './parts'
-import { ago, allLines, clean, clip, firstLine, inShort, kilo, plural } from './text'
+import {
+  ago,
+  allLines,
+  clean,
+  clip,
+  firstLine,
+  headline,
+  inShort,
+  kilo,
+  plural,
+  problemWords,
+  withoutIds,
+} from './text'
 import { fingerprint } from './written'
 import type { PartNote } from './written'
 
@@ -201,7 +213,7 @@ function troublesOf(input: BriefInput, names: ReadonlyMap<string, string>): Map<
       const withWhom =
         others.length === 0 ? '' : ` with ${others[0]}${others.length > 1 ? ` and ${others.length - 1} more` : ''}`
       const evidence = clean(problem.evidence, 300)
-      const text = `${KIND_WORDS[problem.kind]}${withWhom}${evidence === '' ? '' : `, ${evidence}`}`
+      const text = problemWords(`${KIND_WORDS[problem.kind]}${withWhom}`, evidence)
       const isOver = problem.kind === 'failed' || problem.kind === 'stopped'
 
       add({ agent, text, full: text, rank: isOver ? 2 : 1, at: index })
@@ -300,7 +312,7 @@ function readAnswers(memo: Memo): Said {
 
     return found !== undefined && memo.told[agent.id] === fingerprint(agent, '') ? found : null
   })
-  const head = once(agent => firstLine(agent.answer?.slice(0, HEAD), 100))
+  const head = once(agent => headline(agent.answer?.slice(0, HEAD) ?? '', 100))
   const finding = once(agent => {
     const text = clean(verdict(agent)?.text, 140)
 
@@ -364,10 +376,10 @@ export function buildBrief(input: BriefInput): Brief {
     counts,
     strip: stripOf(swarm),
     summary: summaryOf(swarm, counts),
-    look: swarm.look.map(part => drawn(swarm, part, lookText(swarm, part), lookMark(part))),
-    progress: swarm.progress.map(part => drawn(swarm, part, progressText(swarm, part), 'working')),
+    look: swarm.look.map(part => drawn(swarm, part, cut => lookText(swarm, part, cut), lookMark(part))),
+    progress: swarm.progress.map(part => drawn(swarm, part, cut => progressText(swarm, part, cut), 'working')),
     healthy: healthyNote(swarm),
-    settled: swarm.settled.map(part => drawn(swarm, part, settledText(part, swarm.said), settledMark(part))),
+    settled: swarm.settled.map(part => drawn(swarm, part, cut => settledText(part, swarm.said, cut), settledMark(part))),
     stale: staleNote(memo, now),
     footer: footerLine(memo),
   }
@@ -487,17 +499,24 @@ function settledMark(part: Judged): Mark {
 }
 
 /** A part as the pane draws it, with a row for each of its agents. */
-function drawn(swarm: Swarm, part: Judged, text: string, mark: Mark): Part {
+/** How much of a text is shown: a few words of it, or all. */
+type Cut = (text: string) => string
+
+function drawn(swarm: Swarm, part: Judged, say: (cut: Cut) => string, mark: Mark): Part {
   const { memo } = swarm.input
   const steps = part.agents.map(agent => stepOf(swarm, part, agent))
   const hasMore = steps.length > 1 || steps[0]?.hasMore === true
+  const short = say(inShort)
+  const text = hasMore ? withMore(short) : short
+  const full = say(whole => whole)
 
   return {
     key: part.key,
     mark,
     name: part.name,
     ...(part.fullName === undefined ? {} : { fullName: part.fullName }),
-    text: hasMore ? withMore(text) : text,
+    text,
+    ...(full === text ? {} : { full }),
     isNew: part.agents.some(agent => finishedSince(agent, memo.since)),
     steps,
   }
@@ -509,7 +528,7 @@ function withMore(text: string): string {
 }
 
 /** What is wrong with a part, in a few words. */
-function lookText(swarm: Swarm, part: Judged): string {
+function lookText(swarm: Swarm, part: Judged, cut: Cut): string {
   const trouble = part.troubles[0]
 
   if (trouble === undefined) {
@@ -521,11 +540,11 @@ function lookText(swarm: Swarm, part: Judged): string {
   const isNamed = part.agents.length > 1 && step !== '' && trouble.rank < 3
   const others = new Set(part.troubles.map(one => one.agent)).size - 1
 
-  return `${inShort(isNamed ? `${step}: ${trouble.text}` : trouble.text)}${others > 0 ? ` (+${others} more)` : ''}`
+  return `${cut(isNamed ? `${step}: ${trouble.text}` : trouble.text)}${others > 0 ? ` (+${others} more)` : ''}`
 }
 
 /** `reading the TLS tests (attack 1, 4m)`, for the agent that has been at it the longest. */
-function progressText(swarm: Swarm, part: Judged): string {
+function progressText(swarm: Swarm, part: Judged, cut: Cut): string {
   const { now } = swarm.input
   const atWork = part.agents.filter(agent => outcome(agent) === undefined)
   const agent = atWork[0]
@@ -538,18 +557,18 @@ function progressText(swarm: Swarm, part: Judged): string {
   const more = atWork.length > 1 ? `, +${atWork.length - 1} more` : ''
   const who = `${step === '' ? '' : `${step}, `}${ago(now - agent.startedAt)}${more}`
 
-  return `${inShort(doingWhat(agent, 200))} (${who})`
+  return `${cut(doingWhat(agent, 200))} (${who})`
 }
 
 /** The latest that came out of a settled part. */
-function settledText(part: Judged, said: Said): string {
+function settledText(part: Judged, said: Said, cut: Cut): string {
   const byEnd = [...part.agents].sort((a, b) => (finishedAt(b) ?? 0) - (finishedAt(a) ?? 0))
 
   for (const agent of byEnd) {
     const text = outcome(agent) === 'done' ? (said.finding(agent) ?? said.head(agent)) : ''
 
     if (text !== '') {
-      return inShort(text)
+      return cut(text)
     }
   }
 
@@ -608,7 +627,7 @@ export function stepDetail(agent: Agent, input: BriefInput): string {
   const how = outcome(agent)
   const wrong = (troublesOf(input, known(input.agents).names).get(agent.id) ?? []).map(trouble => trouble.full)
   const finding = how === 'done' ? findingFor(agent, input.memo) : null
-  const said = how === undefined ? '' : allLines(agent.answer, MAX_FULL)
+  const said = how === undefined ? '' : allLines(withoutIds(agent.answer ?? ''), MAX_FULL)
   // How an agent failed is often its last words: then they are not said twice.
   const [lead = '', ...rest] = said.split('\n')
   const answer = lead !== '' && wrong.some(text => text.includes(lead.replace(/[.\u2026]+$/, ''))) ? rest.join('\n') : said
@@ -730,12 +749,12 @@ export function partNotes(input: BriefInput): PartNote[] {
       text:
         // A problem somebody is on is still open until their result says otherwise.
         (part.open === undefined ? '' : `open problem from ${said(part, part.open.agent, part.open.text)}; now `) +
-        progressText(swarm, part),
+        progressText(swarm, part, inShort),
     })),
     ...swarm.settled.map(part => ({
       part: part.name,
       state: 'settled' as const,
-      text: settledText(part, swarm.said),
+      text: settledText(part, swarm.said, inShort),
     })),
   ].slice(0, MOST_NOTES)
 }
@@ -768,7 +787,7 @@ function footerLine(memo: Memo): string | null {
     return null
   }
 
-  return `brief: ${plural(calls, 'call', 'calls')}, ${kilo(input)} in / ${kilo(output)} out tokens`
+  return `brief so far: ${kilo(input + output)} tokens, ${plural(calls, 'call', 'calls')}`
 }
 
 /** `SETTLED  13 parts, 6 new`: what stands beside the heading of the settled parts. */

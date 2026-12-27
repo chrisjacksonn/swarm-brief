@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import {
+  headline,
+  problemWords,
+  withoutIds,
   ago,
   allLines,
   clean,
@@ -213,6 +216,51 @@ describe('inWords', () => {
 
     loop.self = loop
     expect(inWords(loop, 100)).toMatch(/^round/)
+  })
+})
+
+describe('headline', () => {
+  test('data starts at the first part that reads like a sentence, without ids and labels', () => {
+    const cases: Record<string, string> = {
+      'worktree-wf_7b708014-88b-18; problems: title: On the third run it hangs; severity: high': 'On the third run it hangs',
+      'landed: true; fixed: Downtime and stuck versus slow are told apart; tests: 12': 'Downtime and stuck versus slow are told apart',
+      'landed: true; works: crosscheck/check.py was run on both sets': 'crosscheck/check.py was run on both sets',
+      'branch: worktree-wf_77984d34-ded-7; landed: true; count: 3': 'landed: true; count: 3',
+    }
+
+    for (const [answer, said] of Object.entries(cases)) {
+      expect(headline(answer, 100)).toBe(said)
+    }
+  })
+
+  test('prose is its first line, whatever stands in it', () => {
+    for (const prose of [
+      'Fixed: the total stops at zero; a test covers it',
+      'Two bugs found; both are in cart.ts',
+      'The agent-based run took 5 minutes; nothing failed',
+      'note: see the log for what failed',
+    ]) {
+      expect(headline(prose, 100)).toBe(prose)
+      expect(withoutIds(prose)).toBe(prose)
+    }
+
+    expect(headline('## Done\nAll tests pass.', 100)).toBe('Done')
+    expect(headline('', 100)).toBe('')
+  })
+
+  test('ids go wherever they stand among data', () => {
+    expect(withoutIds('landed: true; branch: worktree-wf_77984d34-ded-7; count: 3')).toBe('landed: true; count: 3')
+    expect(withoutIds('worktree-wf_77984d34-ded-7')).toBe('')
+    expect(inWords({ branch: 'worktree-wf_77984d34-ded-7', landed: true, fixed: 'The total' }, 200)).toBe('landed: true; fixed: The total')
+  })
+})
+
+describe('problemWords', () => {
+  test('how long it worked needs no comma, what it did does', () => {
+    expect(problemWords('stopped early', 'after 12m')).toBe('stopped early after 12m')
+    expect(problemWords('stopped early', 'before it finished')).toBe('stopped early before it finished')
+    expect(problemWords('looping', 'made the same call 4 times')).toBe('looping, made the same call 4 times')
+    expect(problemWords('failed', '')).toBe('failed')
   })
 })
 

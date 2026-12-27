@@ -851,7 +851,7 @@ describe('agentCard', () => {
 
   test('a completed agent with a finding', () => {
     expect(card(done, { finding })).toEqual([
-      'api-docs (general-purpose): done 5m ago, after 15m of work',
+      'api-docs (general-purpose): done 5m ago, after 15m',
       'Task: Scan the dependencies',
       'Last: npm outdated, 6m ago',
       'Result: Two packages are a major version behind. Everything is current except two packages.',

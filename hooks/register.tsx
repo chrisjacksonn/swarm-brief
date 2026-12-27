@@ -23,7 +23,7 @@ import { drawAlerts, keepAlerts } from './alerts'
 import { drawPane, partKey, stepKey, toggled } from './pane'
 import { placeAgents } from './parts'
 import { pastKey, pastOf, rejoin, restorePast } from './past'
-import { clean, hash } from './text'
+import { clean, hash, problemWords } from './text'
 import {
   activeCount,
   createTracker,
@@ -759,7 +759,7 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
         keys: problem.kind === 'clashing' ? pairsOf(problem.agentIds) : [problem.key],
         agentId: problem.agentIds[0] ?? '',
         who: `${who}:`,
-        text: `${KIND_WORDS[problem.kind]}, ${problem.evidence}`,
+        text: problemWords(KIND_WORDS[problem.kind], problem.evidence),
         isAsk: false,
         isStop: problem.kind === 'stopped',
       })

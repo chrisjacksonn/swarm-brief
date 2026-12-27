@@ -305,6 +305,8 @@ export type Part = {
   /** The name in full, where `name` had to be cut. */
   fullName?: string
   text: string
+  /** What the row says once it is opened, where `text` had to be cut or only hints at more. */
+  full?: string
   /** True when an agent of it finished since the person last looked. */
   isNew: boolean
   /** Its agents, in the order they started. */

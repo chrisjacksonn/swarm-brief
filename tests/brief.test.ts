@@ -693,7 +693,7 @@ describe('the small print', () => {
 
   test('the footer adds up the calls and tokens of the brief itself', () => {
     expect(buildBrief(remembering(given([named('alpha')]), { tokens: { calls: 3, input: 4100, output: 950 } })).footer).toBe(
-      'brief: 3 calls, 4.1k in / 950 out tokens',
+      'brief so far: 5k tokens, 3 calls',
     )
   })
 })

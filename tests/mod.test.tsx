@@ -1146,7 +1146,7 @@ describe('the written part', () => {
 
     expect(pane).toMatch(/One is through and the others are close/)
     expect(pane).toMatch(/dep-scan:?\sonly lodash is outdated/)
-    expect(pane).toMatch(/brief:?\s3 calls, 2\.7k in \/ 360 out tokens/)
+    expect(pane).toMatch(/brief so far:?\s3\.1k tokens, 3 calls/)
   })
 
   test('a failed call keeps the counts and checks and says how old the written part is', async ($, on) => {

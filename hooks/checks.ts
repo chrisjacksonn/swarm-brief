@@ -423,7 +423,7 @@ function whenStopped(agent: Agent): string {
     return 'before it finished'
   }
 
-  const worked = `after ${ago(agent.endedAt - agent.startedAt)} of work`
+  const worked = `after ${ago(agent.endedAt - agent.startedAt)}`
 
   // Nobody saw it stop: it fell silent, and after a while that was taken as the end.
   return agent.endSeenAt === undefined

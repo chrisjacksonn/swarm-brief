@@ -267,7 +267,8 @@ function partRows(ui: PaneElements, view: PaneView, part: Part, width: number): 
     return [row(ui, view, { key, mark: part.mark, name, width, text: part.text, detail: detailOf(view, only, isOpen), hasMore })]
   }
 
-  const drawn = [row(ui, view, { key, mark: part.mark, name, width, text: part.text, detail: null, hasMore: true })]
+  const text = isOpen ? (part.full ?? part.text) : part.text
+  const drawn = [row(ui, view, { key, mark: part.mark, name, width, text, detail: null, hasMore: true, isOpen })]
 
   if (isOpen) {
     const steps = part.steps.slice(0, MOST_STEPS)
@@ -309,6 +310,8 @@ type Row = {
   text: string
   detail: string | null
   hasMore: boolean
+  /** A part that is opened to its agents: its text is shown in full. */
+  isOpen?: boolean
 }
 
 /** One row: its mark, the name in a column of its own, then a few words. A button wherever a click shows more. */
@@ -351,7 +354,7 @@ function row({ Box, Text, Button }: PaneElements, view: PaneView, one: Row): Ren
           <Text weight="bold">{one.name}</Text>
         </Box>
         <Box flexShrink={1}>
-          <Text maxLines={one.detail === null ? CLOSED_ROWS : undefined}>{text}</Text>
+          <Text maxLines={one.detail === null && one.isOpen !== true ? CLOSED_ROWS : undefined}>{text}</Text>
         </Box>
       </Box>
       {lines.length > 0 && (

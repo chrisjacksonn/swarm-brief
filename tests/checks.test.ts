@@ -977,7 +977,7 @@ describe('ended', () => {
       key: `stopped:${ID}:${NOW}`,
       kind: 'stopped',
       agentIds: [ID],
-      evidence: 'after 12m of work',
+      evidence: 'after 12m',
     })
   })
 
@@ -989,7 +989,7 @@ describe('ended', () => {
       endSeenAt: NOW,
     })
 
-    expect(ended(silent)?.evidence).toBe('after 5m of work (not heard from for 15m, so taken as stopped)')
+    expect(ended(silent)?.evidence).toBe('after 5m (not heard from for 15m, so taken as stopped)')
     // It was announced as stalled already, and it is the same silence.
     expect(ended(silent)?.key).toBe(stalled(agent({ lastActivityAt: NOW - 15 * MINUTE }), LIMITS, NOW)?.key)
   })
@@ -1078,7 +1078,7 @@ describe('findProblems', () => {
         key: `stopped:id-killed:${NOW - 8 * MINUTE}`,
         kind: 'stopped',
         agentIds: ['id-killed'],
-        evidence: 'after 12m of work',
+        evidence: 'after 12m',
       },
     ])
   })
