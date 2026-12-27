@@ -2,6 +2,7 @@
 // to the mod's own pane hook as the stored value it reads while drawing.
 
 import { describe, expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { Brief, Part, Step } from '../types'
@@ -80,7 +81,8 @@ function stored(on: On, brief: Brief, open?: string[]): void {
   })
 }
 
-type Ui = Awaited<ReturnType<Parameters<Parameters<typeof test>[1]>[0]['ui']['mount']>>
+/** What these helpers use of a mounted drawing, whichever surface it is on. */
+type Ui = { findAll: (query: { type: 'Text' | 'Button' }) => Promise<readonly { text: string; key?: string }[]> }
 
 const textsOf = async (ui: Ui) => (await ui.findAll({ type: 'Text' })).map(text => text.text)
 const keysOf = async (ui: Ui) => (await ui.findAll({ type: 'Button' })).map(button => button.key)
@@ -291,7 +293,7 @@ describe('an opened row', () => {
 })
 
 describe('the strip', () => {
-  const blocks = async ($: Parameters<Parameters<typeof test>[1]>[0], on: On, strip: Brief['strip'], columns: number) => {
+  const blocks = async ($: Engine, on: On, strip: Brief['strip'], columns: number) => {
     stored(on, { ...EMPTY, strip })
 
     const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'terminal' })
