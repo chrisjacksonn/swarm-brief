@@ -129,15 +129,6 @@ describe('parseCommand', () => {
     expect(parseCommand('   ')).toEqual({ kind: 'open' })
   })
 
-  test('review opens the pane too, and only as the whole of what was typed', () => {
-    expect(parseCommand('review')).toEqual({ kind: 'open' })
-    expect(parseCommand('  Review ')).toEqual({ kind: 'open' })
-    expect(parseCommand('reviewer')).toEqual({ kind: 'agent', query: 'reviewer' })
-    expect(parseCommand('review api')).toEqual({ kind: 'agent', query: 'review api' })
-    // An agent of that name is still within reach.
-    expect(parseCommand('"review"')).toEqual({ kind: 'agent', query: '"review"' })
-  })
-
   test('ask and more is an ask, with the rest kept as typed', () => {
     expect(parseCommand('ask api-docs how far along?')).toEqual({ kind: 'ask', rest: 'api-docs how far along?' })
   })
@@ -1046,7 +1037,7 @@ describe('agentCard', () => {
 })
 
 describe('askText', () => {
-  const prefix = 'Message from the user (sent with /swarm ask): '
+  const prefix = 'Message from the user (sent with /swarm-brief ask): '
 
   test('says who the message is from and trims it', () => {
     expect(askText('  how far along?  \n')).toBe(`${prefix}how far along?`)

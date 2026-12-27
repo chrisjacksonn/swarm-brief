@@ -95,7 +95,7 @@ export function world(on: On, options: Options = {}) {
     messages: [] as { to: unknown; text: string }[],
   }
 
-  on('command.register', () => ({ value: { command: 'swarm' } }))
+  on('command.register', () => ({ value: { command: 'swarm-brief' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.stop', (_, e) => ({ isTurnRunning: e.isTurnRunning }))
   on('agent.list', async () => {
@@ -284,9 +284,9 @@ export async function pressCaughtUp($: Engine): Promise<void> {
   await ui.unmount()
 }
 
-/** What `/swarm` answers. */
+/** What `/swarm-brief` answers. */
 export async function swarm($: Engine, args = ''): Promise<string> {
-  const out = await $.command.run({ command: 'swarm', args, ...TYPED })
+  const out = await $.command.run({ command: 'swarm-brief', args, ...TYPED })
 
   return out.text ?? ''
 }

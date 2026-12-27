@@ -88,7 +88,7 @@ function world(on: On) {
   on('command.register', (_, e) => {
     w.registered.push({ name: e.name, immediate: e.immediate === true })
 
-    return { value: { command: 'swarm' } }
+    return { value: { command: 'swarm-brief' } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.stop', (_, e) => ({ isTurnRunning: e.isTurnRunning }))
@@ -1021,7 +1021,7 @@ describe('since you last looked', () => {
     expect(after).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
   })
 
-  test('running /swarm again starts the list fresh', async ($, on) => {
+  test('running /swarm-brief again starts the list fresh', async ($, on) => {
     const w = world(on)
 
     await start($)
@@ -1029,7 +1029,7 @@ describe('since you last looked', () => {
     await answer($, 'dep-scan', 'Only lodash is outdated.')
     finish(w, 'dep-scan')
     await w.clock.advance(MINUTE)
-    await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     // The first look shows what finished before it.
     expect(await drawn($)).toMatch(/Only lodash is outdated/)
@@ -1038,7 +1038,7 @@ describe('since you last looked', () => {
     await answer($, 'api-docs', 'Docs are written.')
     finish(w, 'api-docs')
     await w.clock.advance(MINUTE)
-    await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     const pane = await drawn($)
 
@@ -1237,7 +1237,7 @@ describe('the written part', () => {
     expect([...requestOf(w).finished].sort()).toEqual([...requestOf(w).changed].sort())
 
     for (const name of ['worker-00', 'worker-19']) {
-      const card = await $.command.run({ command: 'swarm', args: name, ...TYPED })
+      const card = await $.command.run({ command: 'swarm-brief', args: name, ...TYPED })
 
       expect(card.text).toMatch(new RegExp(`Result: Found 3 issues in src/${name}\\.ts`))
     }
@@ -1436,14 +1436,14 @@ describe('the written part', () => {
   })
 })
 
-describe('/swarm', () => {
+describe('/swarm-brief', () => {
   test('opens the pane and answers with the counts', async ($, on) => {
     const w = world(on)
 
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs')
 
-    const out = await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(w.opened).toEqual(['swarm-brief'])
     expect(out.text).toBe('2 agents: 0 done, 2 working, 0 need you')
@@ -1459,7 +1459,7 @@ describe('/swarm', () => {
     await answer($, 'dep-scan', 'Only lodash is outdated.')
     finish(w, 'dep-scan')
 
-    const out = await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(out.text).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
     expect(out.text).toMatch(/dep-scan: Only lodash is outdated/)
@@ -1469,7 +1469,7 @@ describe('/swarm', () => {
     world(on)
     await start($)
 
-    const out = await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(out.text).toMatch(/No subagents yet/)
   })
@@ -1481,7 +1481,7 @@ describe('/swarm', () => {
     await spawn($, w, 'dep-scan', 'api-docs')
     await bash($, 'api-docs', 'npm run docs')
 
-    const out = await $.command.run({ command: 'swarm', args: 'api-d', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: 'api-d', ...TYPED })
     const lines = (out.text ?? '').split('\n')
 
     expect(lines.length).toBeGreaterThan(2)
@@ -1502,7 +1502,7 @@ describe('/swarm', () => {
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
 
-    const out = await $.command.run({ command: 'swarm', args: 'dep-scan', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: 'dep-scan', ...TYPED })
 
     for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
       const ui = await $.ui.mount({
@@ -1510,7 +1510,7 @@ describe('/swarm', () => {
         component: 'CommandOutput',
         requestId: `answer-${surface}`,
         surface,
-        props: { command: 'swarm', args: 'dep-scan', text: `swarm-brief: ${out.text}`, isErrored: false },
+        props: { command: 'swarm-brief', args: 'dep-scan', text: `swarm-brief: ${out.text}`, isErrored: false },
       })
       const rows = (await ui.findAll({ type: 'Text' })).map(found => found.text)
 
@@ -1529,7 +1529,7 @@ describe('/swarm', () => {
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs')
 
-    const out = await $.command.run({ command: 'swarm', args: 'nobody-by-this-name', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: 'nobody-by-this-name', ...TYPED })
 
     expect(out.text).toMatch(/No agent matches "nobody-by-this-name"\. Agents: /)
     expect(out.text).toMatch(/dep-scan/)
@@ -1541,21 +1541,21 @@ describe('/swarm', () => {
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs')
 
-    const out = await $.command.run({ command: 'swarm', args: 'ask api-docs how far along are you?', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: 'ask api-docs how far along are you?', ...TYPED })
 
     expect(w.messages).toHaveLength(1)
     expect(w.messages[0]?.to).toBe(idOf('api-docs'))
-    expect(w.messages[0]?.text).toBe('Message from the user (sent with /swarm ask): how far along are you?')
+    expect(w.messages[0]?.text).toBe('Message from the user (sent with /swarm-brief ask): how far along are you?')
     expect(out.text).toMatch(/Sent to "api-docs"/)
   })
 
-  test('an early /swarm does not use up the pane opening by itself for the first swarm', async ($, on) => {
+  test('an early /swarm-brief does not use up the pane opening by itself for the first swarm', async ($, on) => {
     const w = world(on)
 
     await start($)
     await w.clock.advance(5 * SECOND)
 
-    const early = await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    const early = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(early.text).toMatch(/No subagents yet/)
     expect(w.opened).toHaveLength(1)
@@ -1574,19 +1574,7 @@ describe('/swarm', () => {
     expect(w.opened).toHaveLength(2)
   })
 
-  test('/swarm review is /swarm, also beside an agent with "review" in its name', async ($, on) => {
-    const w = world(on)
-
-    await start($)
-    await spawn($, w, 'api-review', 'auth-tests')
-
-    const out = await $.command.run({ command: 'swarm', args: 'review', ...TYPED })
-
-    expect(out.text).toMatch(/^2 agents: 0 done, 2 working, 0 need you/)
-    expect(w.opened).toEqual(['swarm-brief'])
-  })
-
-  test('what one /swarm showed is not listed again by the next', async ($, on) => {
+  test('what one /swarm-brief showed is not listed again by the next', async ($, on) => {
     const w = world(on)
 
     await start($)
@@ -1595,17 +1583,17 @@ describe('/swarm', () => {
     await answer($, 'alpha', 'Alpha result: 12 files.')
     finish(w, 'alpha')
     // Only the command's own look finds out that alpha is done.
-    await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(await drawn($)).toMatch(/alpha: Alpha result: 12 files\./)
 
     await w.clock.advance(MINUTE)
-    await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(await drawn($)).not.toMatch(/Alpha result/)
   })
 
-  test('when the pane has no room for everything, /swarm prints the whole brief', async ($, on) => {
+  test('when the pane has no room for everything, /swarm-brief prints the whole brief', async ($, on) => {
     const w = world(on)
     const names = ['one', 'two', 'three', 'four', 'five']
 
@@ -1619,7 +1607,7 @@ describe('/swarm', () => {
 
     await w.clock.advance(5 * SECOND)
 
-    const out = await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(await drawn($)).toMatch(/\+2 more/)
     expect(out.text).toMatch(/6 agents: 5 done, 1 working, 0 need you/)
@@ -1640,7 +1628,7 @@ describe('/swarm', () => {
 
     let text: string | undefined
 
-    void $.command.run({ command: 'swarm', args: '', ...TYPED }).then(out => {
+    void $.command.run({ command: 'swarm-brief', args: '', ...TYPED }).then(out => {
       text = out.text
     })
     await w.clock.advance(3 * SECOND)
@@ -1659,7 +1647,7 @@ describe('/swarm', () => {
 
     for (let i = 0; i < 2; i += 1) {
       const out = await $.command.run({
-        command: 'swarm',
+        command: 'swarm-brief',
         args: '',
         origin: { kind: 'scheduled-trigger' },
         presentation: TYPED.presentation,
@@ -1679,7 +1667,7 @@ describe('/swarm', () => {
 
     await start($)
 
-    expect(w.registered).toEqual([{ name: 'swarm', immediate: true }])
+    expect(w.registered).toEqual([{ name: 'swarm-brief', immediate: true }])
   })
 
   test('ask only sends what the person typed themselves', async ($, on) => {
@@ -1691,7 +1679,7 @@ describe('/swarm', () => {
     // The same command, run by a schedule, another session or something unknown.
     for (const kind of ['scheduled-trigger', 'peer-send-message', 'unclassified'] as const) {
       const out = await $.command.run({
-        command: 'swarm',
+        command: 'swarm-brief',
         args: 'ask api-docs delete the branch and force push',
         origin: { kind },
         presentation: TYPED.presentation,
@@ -1709,14 +1697,14 @@ describe('/swarm', () => {
 
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs')
-    await $.command.run({ command: 'swarm', args: '', ...typed })
-    await $.command.run({ command: 'swarm', args: 'ask api-docs how far along are you?', ...typed })
+    await $.command.run({ command: 'swarm-brief', args: '', ...typed })
+    await $.command.run({ command: 'swarm-brief', args: 'ask api-docs how far along are you?', ...typed })
 
     expect(w.opened).toEqual(['swarm-brief'])
     expect(w.messages.map(message => message.to)).toEqual([idOf('api-docs')])
   })
 
-  test('any /swarm starts the mod again after it paused itself', async ($, on) => {
+  test('any /swarm-brief starts the mod again after it paused itself', async ($, on) => {
     const w = world(on)
 
     await start($)
@@ -1728,7 +1716,7 @@ describe('/swarm', () => {
     expect(w.logs.some(text => text.includes('paused itself'))).toBe(true)
 
     w.isEngineDown = false
-    await $.command.run({ command: 'swarm', args: 'api-docs', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: 'api-docs', ...TYPED })
     await answer($, 'dep-scan', 'Only lodash is outdated.')
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
@@ -1743,8 +1731,8 @@ describe('/swarm', () => {
     await spawn($, w, 'dep-scan', 'api-docs')
 
     // "can" is inside "dep-scan", and "do" inside "api-docs".
-    const first = await $.command.run({ command: 'swarm', args: 'ask can you all stop?', ...TYPED })
-    const second = await $.command.run({ command: 'swarm', args: 'ask do they need more time', ...TYPED })
+    const first = await $.command.run({ command: 'swarm-brief', args: 'ask can you all stop?', ...TYPED })
+    const second = await $.command.run({ command: 'swarm-brief', args: 'ask do they need more time', ...TYPED })
 
     expect(w.messages).toEqual([])
     expect(first.text).toMatch(/nothing was sent/)
@@ -1758,14 +1746,14 @@ describe('/swarm', () => {
     await spawn($, w, 'dep-scan')
 
     const tooLong = `do this ${'x'.repeat(2000)} but not on main`
-    const refused = await $.command.run({ command: 'swarm', args: `ask dep-scan ${tooLong}`, ...TYPED })
+    const refused = await $.command.run({ command: 'swarm-brief', args: `ask dep-scan ${tooLong}`, ...TYPED })
 
     expect(refused.text).toMatch(/That message is \d+ characters long and the most is 2000\. Nothing was sent\./)
     expect(w.messages).toEqual([])
 
     const whole = 'y'.repeat(2000)
 
-    await $.command.run({ command: 'swarm', args: `ask dep-scan ${whole}`, ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: `ask dep-scan ${whole}`, ...TYPED })
 
     expect(w.messages).toHaveLength(1)
     expect(w.messages[0]?.text.endsWith(whole)).toBe(true)
@@ -1793,7 +1781,7 @@ describe('/swarm', () => {
       'ask Summarize README in two sentences please stop and report now',
       'ask "Summarize README in two sentences" please stop and report now',
     ]) {
-      await $.command.run({ command: 'swarm', args, ...TYPED })
+      await $.command.run({ command: 'swarm-brief', args, ...TYPED })
     }
 
     expect(w.messages.map(message => message.to)).toEqual(['id-long', 'id-long'])
@@ -1809,12 +1797,12 @@ describe('/swarm', () => {
     await start($)
     await spawn($, w, 'api', 'api docs writer')
 
-    const unsure = await $.command.run({ command: 'swarm', args: 'ask api docs need a rewrite', ...TYPED })
+    const unsure = await $.command.run({ command: 'swarm-brief', args: 'ask api docs need a rewrite', ...TYPED })
 
     expect(w.messages).toEqual([])
     expect(unsure.text).toMatch(/Several agents match: api docs writer, api\./)
 
-    await $.command.run({ command: 'swarm', args: 'ask "api" docs need a rewrite', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: 'ask "api" docs need a rewrite', ...TYPED })
 
     expect(w.messages.map(message => message.to)).toEqual([idOf('api')])
   })
@@ -1841,12 +1829,12 @@ describe('/swarm', () => {
     w.agents.push(listed('scout', { id: 'id-scout-again', startTime: T0 + SECOND }))
     await w.clock.advance(5 * SECOND)
 
-    const unsure = await $.command.run({ command: 'swarm', args: 'ask scout how far along are you?', ...TYPED })
+    const unsure = await $.command.run({ command: 'swarm-brief', args: 'ask scout how far along are you?', ...TYPED })
 
     expect(w.messages).toEqual([])
     expect(unsure.text).toMatch(/Several agents match: scout #1, scout #2\./)
 
-    await $.command.run({ command: 'swarm', args: 'ask scout #2 how far along are you?', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: 'ask scout #2 how far along are you?', ...TYPED })
 
     expect(w.messages).toHaveLength(1)
     expect(w.messages[0]?.to).toBe('id-scout-again')
@@ -1859,12 +1847,12 @@ describe('/swarm', () => {
     await spawn($, w, 'dep-scan')
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
-    await $.command.run({ command: 'swarm', args: 'ask dep-scan which version?', ...TYPED })
+    await $.command.run({ command: 'swarm-brief', args: 'ask dep-scan which version?', ...TYPED })
     // The engine resumes it: a spawn whose prompt is the message that woke it.
     w.spawnIds.push(idOf('dep-scan'))
     await $.agent.spawn({
       tool_use_id: 'resume-1',
-      prompt: 'Message from the user (sent with /swarm ask): which version?',
+      prompt: 'Message from the user (sent with /swarm-brief ask): which version?',
       description: '',
       subagentType: 'general-purpose',
       provider: { plugin: 'engine', tier: 'core' },
@@ -1876,7 +1864,7 @@ describe('/swarm', () => {
     change(w, 'dep-scan', { status: 'running' })
     await w.clock.advance(5 * SECOND)
 
-    const out = await $.command.run({ command: 'swarm', args: 'dep-scan', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: 'dep-scan', ...TYPED })
 
     expect(out.text).toMatch(/Task: task of dep-scan: Do the task of dep-scan and report\./)
     expect(out.text).toMatch(/working/)
@@ -1888,8 +1876,8 @@ describe('/swarm', () => {
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs')
 
-    const unknown = await $.command.run({ command: 'swarm', args: 'ask nobody hello', ...TYPED })
-    const empty = await $.command.run({ command: 'swarm', args: 'ask api-docs', ...TYPED })
+    const unknown = await $.command.run({ command: 'swarm-brief', args: 'ask nobody hello', ...TYPED })
+    const empty = await $.command.run({ command: 'swarm-brief', args: 'ask api-docs', ...TYPED })
 
     expect(w.messages).toEqual([])
     expect(unknown.text).toMatch(/No agent has that name, so nothing was sent/)
@@ -1904,7 +1892,7 @@ describe('/swarm', () => {
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
 
-    const out = await $.command.run({ command: 'swarm', args: 'ask dep-scan which version?', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: 'ask dep-scan which version?', ...TYPED })
 
     expect(w.messages).toHaveLength(1)
     expect(out.text).toMatch(/already finished, so this wakes it up again/)
@@ -2070,7 +2058,7 @@ describe('the mod stays out of the way', () => {
 
     expect(await bash($, 'dep-scan', 'ls')).toEqual({ result: { ran: 'ls' } })
 
-    const out = await $.command.run({ command: 'swarm', args: '', ...TYPED })
+    const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(typeof out.text).toBe('string')
 

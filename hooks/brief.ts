@@ -27,7 +27,7 @@ export type BriefInput = {
 
 // The most lines each section of the pane shows. With the counts, three
 // headers, the read and the last row, a brief with every section full comes
-// to 15 rows. What does not fit is counted in the header, and /swarm prints it.
+// to 15 rows. What does not fit is counted in the header, and /swarm-brief prints it.
 const PANE_LINES = 3
 
 // A backstop: an ask or a piece of evidence should arrive far shorter than this.

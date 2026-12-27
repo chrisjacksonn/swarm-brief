@@ -1,4 +1,4 @@
-// The pure half of the /swarm command: reading what was typed, finding the
+// The pure half of the /swarm-brief command: reading what was typed, finding the
 // agent a typed name means, and the words shown or sent in answer. No `$`, no clock.
 
 import type { Agent, Limits, Problem, ProblemKind } from '../types'
@@ -7,19 +7,16 @@ import { isEnded, openAsks, outcome } from './agents'
 import { ago, clean, clip, firstLine } from './text'
 
 // ---------------------------------------------------------------------------
-// What was typed after /swarm
+// What was typed after /swarm-brief
 // ---------------------------------------------------------------------------
 
 export type BriefCommand = { kind: 'open' } | { kind: 'agent'; query: string } | { kind: 'ask'; rest: string }
 
-/**
- * Reads everything typed after `/swarm`: nothing or `review`, an agent's name,
- * or `ask` and the rest. An agent really called "review" is reached in quotes.
- */
+/** Reads everything typed after `/swarm-brief`: nothing, an agent's name, or `ask` and the rest. */
 export function parseCommand(args: string): BriefCommand {
   const text = args.trim()
 
-  if (text === '' || text.toLowerCase() === 'review') {
+  if (text === '') {
     return { kind: 'open' }
   }
 
@@ -534,8 +531,8 @@ function checksLine(agent: Agent, problems: readonly Problem[]): string {
 // The message sent to an agent, and the names offered back
 // ---------------------------------------------------------------------------
 
-const SENT_AS = 'Message from the user (sent with /swarm ask): '
-/** The longest message `/swarm ask` should send, in characters as `messageLength` counts them. */
+const SENT_AS = 'Message from the user (sent with /swarm-brief ask): '
+/** The longest message `/swarm-brief ask` should send, in characters as `messageLength` counts them. */
 export const MESSAGE_MAX = 2000
 // Control characters, which a message has no use for. Tab and newline stay.
 const UNPRINTABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g

@@ -273,7 +273,7 @@ describe('silence', () => {
   })
 })
 
-describe('/swarm as text', () => {
+describe('/swarm-brief as text', () => {
   test('says how old the read is, as the pane does', async ($, on) => {
     const w = world(on, { pane: 'drawn' })
 

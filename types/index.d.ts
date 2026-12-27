@@ -281,7 +281,7 @@ export type Brief = {
 export type Memo = {
   /** "Since you last looked" is measured from here. */
   since: number
-  /** The last time the person ran /swarm or pressed Caught up. */
+  /** The last time the person ran /swarm-brief or pressed Caught up. */
   lookedAt: number
   /** Keys of the problems and asks already notified, oldest first, bounded. */
   notified: string[]

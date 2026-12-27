@@ -7,17 +7,17 @@
 
 <p align="center">One short brief on all your Claude Code subagents, in a pane beside the chat.</p>
 
-![The swarm-brief pane filling in while seven subagents work](assets/swarm-review.gif)
+![The swarm-brief pane filling in while seven subagents work](assets/swarm-brief.gif)
 
 ## Commands
 
 | You type | What happens |
 | --- | --- |
-| `/swarm review` | Live summary: who needs you, what looks wrong, what finished |
-| `/swarm <agent name>` | Sums up that one agent in a few lines |
-| `/swarm ask <agent name> <message>` | Sends that agent your message |
+| `/swarm-brief` | Live summary: who needs you, what's wrong, what's done |
+| `/swarm-brief <agent name>` | Sums up that one agent in a few lines |
+| `/swarm-brief ask <agent name> <message>` | Sends that agent your message |
 
-The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm review`, or just `/swarm`.
+The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm-brief`.
 
 ## Install
 
@@ -45,7 +45,7 @@ The numbers are in one block at the top of `hooks/register.tsx`.
 flowchart TD
     cc["Claude Code<br/>agent events and agent list"] --> reg["register.tsx<br/>the wiring"]
     reg --> trk["tracker.ts<br/>one record per agent"]
-    reg <--> cmd["commands.ts<br/>handles /swarm"]
+    reg <--> cmd["commands.ts<br/>handles /swarm-brief"]
     trk <--> past["past.ts<br/>kept in $.state for a reload"]
     trk --> wrt["written.ts<br/>the Haiku call"]
     trk --> chk["checks.ts<br/>the rules"]

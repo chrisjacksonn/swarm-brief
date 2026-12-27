@@ -103,7 +103,7 @@ const MAX_FINISHED_SENT = 20
 // The most findings held at once. Past it the oldest are dropped, and those
 // agents show the start of their own answer again.
 const MAX_FINDINGS_HELD = 60
-// The lines per section when /swarm prints what the pane had no room for.
+// The lines per section when /swarm-brief prints what the pane had no room for.
 const FULL_LINES = 40
 // The person's own typing: at the terminal, over Remote Control, or in an app
 // or script of theirs that runs Claude Code. Not another mod, a schedule, a
@@ -121,7 +121,7 @@ const MAX_FAILURES = 5
 // cannot stop the mod for good.
 const GIVE_UP_TICKS = Math.ceil(180 / LIMITS.tickSeconds)
 // A command waits this long for a fresh look at the swarm, then answers from
-// what is known: /swarm must answer even when the engine does not.
+// what is known: /swarm-brief must answer even when the engine does not.
 const COMMAND_WAITS_MS = 2000
 // More time than this between two looks that the timer's ticks do not account
 // for means nothing ran in between: the machine slept, or the process was
@@ -528,7 +528,7 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
       const stopped = timer
 
       timer = undefined
-      report($, 'the mod (it paused itself; /swarm starts it again)', error)
+      report($, 'the mod (it paused itself; /swarm-brief starts it again)', error)
 
       try {
         stopped.cancel()
@@ -542,7 +542,7 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
 /** A look for a command: waited for a moment only, since a command must answer whatever the engine does. */
 async function lookBriefly($: EngineInterface): Promise<void> {
   if (timer === undefined) {
-    // The mod had paused itself. Any /swarm starts it again.
+    // The mod had paused itself. Any /swarm-brief starts it again.
     arm($)
   }
 
@@ -985,7 +985,7 @@ function whyFailed(answer: { isAnswered: boolean; reason?: string; error?: strin
 }
 
 // ---------------------------------------------------------------------------
-// /swarm review (or /swarm alone), /swarm <agent name>, /swarm ask <agent name> <message>
+// /swarm-brief, /swarm-brief <agent name>, /swarm-brief ask <agent name> <message>
 // (Claude Code ships a /brief of its own and refuses that name to a mod.)
 // ---------------------------------------------------------------------------
 
@@ -1039,7 +1039,7 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
 
   // Marked after the look and not before it, and one tick past it: what that
   // look only now found out about is on show below, so it is old news at the
-  // next /swarm.
+  // next /swarm-brief.
   const now = await syncClock($)
 
   if (isFromPerson) {
@@ -1102,7 +1102,7 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
   // A message goes out in the person's name, so only what they typed themselves
   // is sent: never a command another mod, a schedule or another session ran.
   if (!isFromPerson) {
-    return 'Nothing was sent: /swarm ask only sends what you type yourself.'
+    return 'Nothing was sent: /swarm-brief ask only sends what you type yourself.'
   }
 
   await lookBriefly($)
@@ -1111,7 +1111,7 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
   const found = splitAsk(rest, named(agents))
 
   if (found.kind === 'none') {
-    return `No agent has that name, so nothing was sent. Use /swarm ask <agent name> <message>, with the name in quotes if it could be read two ways. Agents: ${namesOf(agents)}.`
+    return `No agent has that name, so nothing was sent. Use /swarm-brief ask <agent name> <message>, with the name in quotes if it could be read two ways. Agents: ${namesOf(agents)}.`
   }
 
   if (found.kind === 'many') {
@@ -1122,7 +1122,7 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
 
   if (length === 0) {
     // No message, or no telling where the name ends and the message begins.
-    return `Nothing was sent. Type the agent's whole name and then the message: /swarm ask ${quote(found.name)} <message>.`
+    return `Nothing was sent. Type the agent's whole name and then the message: /swarm-brief ask ${quote(found.name)} <message>.`
   }
 
   if (length > MESSAGE_MAX) {
@@ -1172,14 +1172,14 @@ export const register: Register = on => {
     // Each step stands alone: one that fails must not take the others with it.
     try {
       await $.command.register({
-        name: 'swarm',
+        name: 'swarm-brief',
         description: 'One short brief on every subagent: who needs you, what looks wrong, what finished',
-        argumentHint: 'review | <agent name> | ask <agent name> <message>',
+        argumentHint: '[agent name] | ask <agent name> <message>',
         // Runs at once while Claude is busy, instead of waiting for the turn to end.
         immediate: true,
       })
     } catch (error) {
-      report($, 'registering /swarm', error)
+      report($, 'registering /swarm-brief', error)
     }
 
     try {
@@ -1199,7 +1199,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'swarm' }, async ($, e) => {
+  on('command.run', { command: 'swarm-brief' }, async ($, e) => {
     try {
       const command = parseCommand(e.args)
       const isFromPerson = FROM_THE_PERSON.has(e.origin.kind)
@@ -1213,7 +1213,7 @@ export const register: Register = on => {
       // For the person alone: where the engine allows, the model is not sent it.
       return { text, isTextDisplayOnly: true as const }
     } catch (error) {
-      report($, '/swarm', error)
+      report($, '/swarm-brief', error)
 
       return { text: 'swarm-brief could not do that. Nothing was changed.', isTextDisplayOnly: true as const }
     }
@@ -1369,7 +1369,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('ui.render', { component: 'CommandOutput', props: { command: 'swarm' } }, ($, e) => {
+  on('ui.render', { component: 'CommandOutput', props: { command: 'swarm-brief' } }, ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
 
     // The engine's own row reads the text as Markdown, which takes the
@@ -1388,6 +1388,6 @@ export const register: Register = on => {
   ).catch(($, e) => {
     const { Text } = $.ui.resolve(e)
 
-    return <Text dimColor>The swarm brief could not be drawn. Run /swarm to try again.</Text>
+    return <Text dimColor>The swarm brief could not be drawn. Run /swarm-brief to try again.</Text>
   })
 }
