@@ -884,17 +884,20 @@ describe('problem checks, live', () => {
     expect(pane).not.toMatch(/needs? you/)
   })
 
-  test('an agent the person stopped is listed but not announced', async ($, on) => {
+  test('an agent that was stopped on purpose is one quiet line, and nobody is told', async ($, on) => {
     const w = world(on)
 
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs')
     await w.clock.advance(5 * SECOND)
-    await $.session.stop({ isTurnRunning: true })
     finish(w, 'dep-scan', 'killed')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/dep-scan:?\sstopped early/)
+    const pane = await drawn($)
+
+    expect(pane).toContain('0 done, 1 working, 1 stopped')
+    expect(pane).toContain('stopped on purpose: dep-scan')
+    expect(pane).not.toContain('NEEDS A LOOK')
     expect(w.notified).toEqual([])
     expect(w.toasts).toEqual([])
   })
@@ -1963,8 +1966,9 @@ describe('a reload of the mod', () => {
     const old = {
       hasAgents: true,
       isOver: true,
-      strip: { done: 7, needs: 0, wrong: 0, working: 0 },
+      strip: { done: 7, needs: 0, wrong: 0, working: 0, stopped: 0 },
       healthy: '',
+      stopped: [],
       title: '7 agents',
       counts: '7 done, 0 working',
       summary: 'All finished.',
@@ -1978,7 +1982,7 @@ describe('a reload of the mod', () => {
 
     on('state.get', (_, e, next) =>
       isOld && e.plugin === 'swarm-brief' && e.key === 'brief'
-        ? { value: { value: { shape: 'brief-3', value: old }, version: 1 } }
+        ? { value: { value: { shape: 'brief-4', value: old }, version: 1 } }
         : next(e),
     )
     on('state.set', (_, e, next) => {

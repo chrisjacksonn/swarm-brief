@@ -42,6 +42,7 @@ import {
   REPLY_SCHEMA,
   addUsage,
   buildRequest,
+  callNames,
   decideWrite,
   fingerprint,
   hasNews,
@@ -80,9 +81,9 @@ const LIMITS: Limits = {
   maxAgentsPerWrite: 12, // Most agents described in one call
   trimTask: 200, // Characters of each agent's task that are sent
   trimMessage: 400, // Characters of each agent's latest message that are sent
-  trimResult: 1200, // Characters of each agent's final result that are sent
-  maxOutputTokens: 5000, // A cap, not a target: a small model may think before it answers
-  modelTimeoutSeconds: 45,
+  trimResult: 8000, // Characters of each agent's final result that are sent
+  maxOutputTokens: 8000, // A cap, not a target: a small model may think before it answers
+  modelTimeoutSeconds: 90,
 }
 
 const PANE = 'swarm-brief'
@@ -109,7 +110,7 @@ const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'cons
 const LONG_ARGUMENT = 4000
 // When more finished agents are waiting to be told of than fit in one call (the
 // pane was closed for a while, say), one call takes this many and less of each.
-const CATCH_UP = { maxAgentsPerWrite: 40, trimResult: 500 }
+const CATCH_UP = { maxAgentsPerWrite: 40, trimResult: 5000 }
 // The most findings held at once. Past it the oldest are dropped, and those
 // agents show the start of their own answer again.
 const MAX_FINDINGS_HELD = 400
@@ -120,8 +121,6 @@ const FROM_THE_PERSON = new Set(['composer', 'bridge', 'sdk'])
 
 // With nothing running, the list of agents is read every sixth look only.
 const QUIET_LIST_EVERY = 6
-// A person's Stop explains the agents that end right after it.
-const STOP_EXPLAINS_MS = 15_000
 // After this many failed looks in a row the mod stops its own timer.
 const MAX_FAILURES = 5
 // A look or a written part still unfinished after this many ticks of the timer
@@ -144,11 +143,12 @@ const EMPTY_BRIEF: Brief = {
   isOver: false,
   title: '',
   counts: '',
-  strip: { done: 0, needs: 0, wrong: 0, working: 0 },
+  strip: { done: 0, needs: 0, wrong: 0, working: 0, stopped: 0 },
   summary: '',
   look: [],
   progress: [],
   healthy: '',
+  stopped: [],
   settled: [],
   stale: null,
   footer: null,
@@ -171,7 +171,7 @@ const EMPTY_PAST: Past = { swarm: 1, swarmEndedAt: null, agents: [], active: [],
 // Change a tag when the value's fields change: it declines what an earlier
 // version stored, which outlives a reload.
 const briefAtom = atom({ plugin: 'swarm-brief', key: 'brief' } as const, EMPTY_BRIEF, {
-  shape: 'brief-3',
+  shape: 'brief-4',
 })
 const memoAtom = atom({ plugin: 'swarm-brief', key: 'memo' } as const, EMPTY_MEMO, {
   shape: 'memo-2',
@@ -229,7 +229,6 @@ let demoTimer: { cancel: () => void } | undefined
 let openedForSwarm = 0
 let mayBeUndrawn = false
 let isPaneDrawn = false
-let stoppedAt = 0
 
 // The written part
 let isWriting = false
@@ -710,7 +709,7 @@ const OLD_KEYS_KEPT = 200
 const MOST_IN_CLASH = 12
 
 /** Something to tell the person of, once: `keys` are what it is remembered by. */
-type Notice = { keys: string[]; agentId: string; who: string; text: string; isAsk: boolean; isStop: boolean }
+type Notice = { keys: string[]; agentId: string; who: string; text: string; isAsk: boolean }
 
 /**
  * What a clash is remembered by: each pair of agents in it. The same two
@@ -742,7 +741,6 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
         who: names.get(agent.id) ?? 'An agent',
         text: `needs you: ${ask.what}`,
         isAsk: true,
-        isStop: false,
       })
     }
   }
@@ -761,7 +759,6 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
         who: `${who}:`,
         text: problemWords(KIND_WORDS[problem.kind], problem.evidence),
         isAsk: false,
-        isStop: problem.kind === 'stopped',
       })
     }
   }
@@ -794,10 +791,6 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
     return
   }
 
-  // Agents that stop right after the person pressed Stop are no news to them.
-  const isOwnStop = now - stoppedAt < STOP_EXPLAINS_MS
-  const worth = fresh.filter(notice => !(notice.isStop && isOwnStop))
-
   // Remembered before anything is shown, so nothing below can repeat one. A
   // key that is still on show is never dropped: dropped, it would be news
   // again at the next look.
@@ -818,7 +811,7 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
   }
 
   const workflows = new Set(agents.filter(agent => agent.isWorkflow).map(agent => agent.id))
-  const told = worth.map(notice => ({
+  const told = fresh.map(notice => ({
     key: notice.keys[0] ?? '',
     agentId: notice.agentId,
     who: notice.who,
@@ -830,11 +823,11 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
 
   await saveAlerts($, keepAlerts(alerts, told, live, now))
 
-  if (worth.length > 0) {
-    const more = worth.length > 3 ? ` (+${worth.length - 3} more)` : ''
+  if (fresh.length > 0) {
+    const more = fresh.length > 3 ? ` (+${fresh.length - 3} more)` : ''
 
     // Not awaited: the person's own notification hooks run first and may be slow.
-    void announce($, clean(`${worth.slice(0, 3).map(notice => `${notice.who} ${notice.text}`).join(' | ')}${more}`, 400))
+    void announce($, clean(`${fresh.slice(0, 3).map(notice => `${notice.who} ${notice.text}`).join(' | ')}${more}`, 400))
   }
 }
 
@@ -1023,10 +1016,9 @@ async function write(
     // and they move on while it does.
     const then = agents.map(agent => ({ ...agent, asks: [...agent.asks] }))
     // A finding counts for an agent whose result this very request holds, and for no other.
-    const ids = new Map(
-      then
-        .filter(agent => picked.prints[agent.id] !== undefined && finishedAt(agent) !== undefined)
-        .map(agent => [names.get(agent.id) ?? '', agent.id] as const),
+    const ids = callNames(
+      then.filter(agent => picked.prints[agent.id] !== undefined && finishedAt(agent) !== undefined),
+      names,
     )
     const input = briefInput(then, problems, now)
     const brief = buildBrief(input)
@@ -1570,6 +1562,22 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // The model's answer to an agent, piece by piece. Each piece goes on untouched:
+  // it is only heard, so that an agent that thinks for long is not called stalled.
+  on('turn.step', { agentId: IN_AN_AGENT }, async function* ($, e, next) {
+    const stream = next(e)
+
+    for await (const piece of stream) {
+      if (e.agentId !== undefined) {
+        noteAlive(tracker, e.agentId, nowMs())
+      }
+
+      yield piece
+    }
+
+    return stream.result
+  })
+
   on('turn.complete', { agentId: IN_AN_AGENT }, ($, e, next) => {
     try {
       if (e.agentId !== undefined) {
@@ -1584,15 +1592,6 @@ export const register: Register = on => {
       }
     } catch (error) {
       report($, "noting an agent's end", error)
-    }
-
-    return next(e)
-  })
-
-  on('session.stop', ($, e, next) => {
-    // Another session or an app can send a Stop too: that one is news to the person.
-    if (e.source === undefined || e.source === 'user') {
-      stoppedAt = nowMs()
     }
 
     return next(e)

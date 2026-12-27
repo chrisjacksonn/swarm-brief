@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Agent, Brief, Finding, Limits, Memo, Part, Problem } from '../types'
 
-import { briefText, buildBrief, findingFor, partNotes, settledNote, stepDetail, swarmMark } from '../hooks/brief'
+import { briefText, buildBrief, findingFor, partNotes, settledNote, stepDetail, stoppedNote, swarmMark } from '../hooks/brief'
 import type { BriefInput } from '../hooks/brief'
 import { fingerprint } from '../hooks/written'
 
@@ -256,7 +256,9 @@ describe('needs a look', () => {
 })
 
 describe('a bad end', () => {
-  const stopped = finished('attack search', 6, { state: 'killed', startedAt: NOW - 20 * MINUTE })
+  // It fell silent, and nobody stopped it.
+  const gone = { state: 'killed', endSeenAt: NOW - 6 * MINUTE } as const
+  const stopped = finished('attack search', 6, { ...gone, startedAt: NOW - 20 * MINUTE })
   const problems = [problem('stopped', ['attack search'], 'stopped before it answered')]
 
   test('needs a look while nobody took over', () => {
@@ -283,6 +285,48 @@ describe('a bad end', () => {
 
     expect(groups(build([stopped, beside], [], { problems })).look).toEqual(['search'])
     expect(groups(build([stopped, alsoStopped], [], { problems })).look).toEqual(['search'])
+  })
+})
+
+describe('an agent that somebody stopped', () => {
+  const fixing = { state: 'killed', startedAt: NOW - 5 * MINUTE } as const
+  const calledOff = finished('fix checkout', 3, fixing)
+
+  test('leaves its part on a line of its own, not under what needs a look', () => {
+    const brief = build([finished('build checkout', 6, { startedAt: NOW - 20 * MINUTE }), calledOff])
+
+    expect(groups(brief)).toEqual({ look: [], progress: [], settled: [] })
+    expect(namesOf(brief.stopped)).toEqual(['checkout'])
+    expect(brief.stopped[0]).toMatchObject({ mark: 'stopped', text: 'fix: stopped on purpose after 2m' })
+    expect(brief.stopped[0]?.steps[1]).toMatchObject({ mark: 'stopped', text: 'stopped on purpose after 2m' })
+    expect(brief.counts).toContain('1 stopped')
+    expect(brief.summary).toBe('All finished. Nothing needs a look.')
+    expect(briefText(brief)).toContain('Stopped on purpose: checkout')
+  })
+
+  test('does not hide the problem it was to fix', () => {
+    const attack = finished('attack checkout', 6, { startedAt: NOW - 20 * MINUTE })
+    const brief = build([attack, calledOff], [finding(['attack checkout'], 'Totals are wrong above ten items', { isOpen: true })])
+
+    expect(rows(brief.look)).toEqual(['checkout: Totals are wrong above ten items\u2026'])
+    expect(brief.stopped).toEqual([])
+  })
+
+  test('is no matter once another one took over, or the person has caught up', () => {
+    const next = finished('fix checkout (2)', 1, { startedAt: NOW - 2 * MINUTE })
+    const input = given([calledOff])
+
+    expect(groups(build([calledOff, next])).settled).toEqual(['checkout'])
+    expect(buildBrief(input).stopped).toHaveLength(1)
+    expect(buildBrief(remembering(input, { caughtUpAt: NOW - MINUTE })).stopped).toEqual([])
+  })
+
+  test('many of them are named in one short line', () => {
+    const parts = (count: number) => build(several(count, i => finished(`area${i}`, i + 1, fixing))).stopped
+
+    expect(stoppedNote(parts(1))).toBe('stopped on purpose: area0')
+    expect(stoppedNote(parts(3))).toBe('stopped on purpose: area0, area1, area2')
+    expect(stoppedNote(parts(11))).toBe('stopped on purpose: area0, area1 and 9 more')
   })
 })
 
@@ -352,13 +396,14 @@ describe('the strip and the marks', () => {
         named('delta'),
         named('echo'),
         asking('foxtrot', 'wants to run git push', 2),
+        finished('golf', 1, { state: 'killed' }),
         finished('older', 60, { swarm: 0 }),
       ],
       [],
       { problems: [problem('looping', ['delta'], 'made the same call 4 times')] },
     )
 
-    expect(brief.strip).toEqual({ done: 2, needs: 1, wrong: 2, working: 1 })
+    expect(brief.strip).toEqual({ done: 2, needs: 1, wrong: 2, working: 1, stopped: 1 })
   })
 
   test('a row is marked by its most pressing trouble, and so is each agent in it', () => {

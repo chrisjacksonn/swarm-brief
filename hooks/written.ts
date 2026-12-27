@@ -5,8 +5,8 @@
 
 import type { Agent, Finding, Limits, Problem, Tokens } from '../types'
 
-import { finishedAt, openAsks, outcome } from './agents'
-import { clean, hash } from './text'
+import { finishedAt, isStoppedOnPurpose, openAsks, outcome } from './agents'
+import { bothEnds, clean, hash } from './text'
 
 // The model counts characters loosely, so it is asked for a little less than is kept.
 const SUMMARY_ASKED = 110
@@ -153,7 +153,7 @@ function changeOf(
   now: number,
 ): Change {
   const { agent } = one
-  const result = finishedAt(agent) === undefined ? '' : clean(agent.answer, limits.trimResult)
+  const result = finishedAt(agent) === undefined ? '' : bothEnds(clean(agent.answer, Infinity), limits.trimResult)
   const message = clean(one.said, limits.trimMessage)
   // The last thing a finished agent said is usually its answer. A message the
   // result already starts with is not sent twice.
@@ -180,6 +180,10 @@ function taskOf(agent: Agent, max: number): string {
 function statusOf(agent: Agent, limits: Limits, now: number): string {
   if (openAsks(agent, limits, now).length > 0) {
     return 'waiting on the user'
+  }
+
+  if (isStoppedOnPurpose(agent)) {
+    return 'stopped on purpose'
   }
 
   const how = outcome(agent)
@@ -301,7 +305,7 @@ export function decideWrite(input: {
 /** One line on a part of the project, as the model is told of it. */
 export type PartNote = {
   part: string
-  state: 'needs a look' | 'in progress' | 'settled'
+  state: 'needs a look' | 'in progress' | 'stopped on purpose' | 'settled'
   text: string
 }
 
@@ -322,12 +326,13 @@ The keys of the object:
 - "counts": how many agents there are and where they stand. A total counts the finished ones too: only
   "working", "stuck", "clashing" and "need you" ones still run.
 - "parts": every part of the project the agents work on. "state" is "needs a look" (a problem is open
-  there), "in progress" or "settled", and "text" says what is open or going on. It was made before
-  anyone read the results in "changed_agents".
+  there), "in progress", "stopped on purpose" (somebody called it off, which is no problem) or
+  "settled", and "text" says what is open or going on. It was made before anyone read the results in
+  "changed_agents".
 - "previous_summary": the summary you wrote last time, or null. It may be out of date.
 - "changed_agents": the agents that changed since last time, the newest finished one first. "part" is
   what the agent works on. "step" is its place in the work on that part, such as a build, an attack (it
-  looks for problems), a fix or a check. A text that ends in an ellipsis was cut short.
+  looks for problems), a fix or a check. An ellipsis marks where a text was cut short.
 - "agents_changed_but_not_shown": how many more agents changed than "changed_agents" lists. You know
   nothing about them.
 
@@ -340,10 +345,10 @@ Reply with one JSON object and nothing else, with no code fence and no words aro
 {"findings": [{"text": string, "open": boolean, "fixes": boolean, "agents": [string]}], "summary": string}
 
 "findings" says what each finished agent in "changed_agents" found or produced. Finished means that its
-"status" is "done", "failed" or "stopped early". Go through "changed_agents" in order and cover every
-finished one, however many there are. What you write about an agent comes from its own "final_result",
+"status" is "done", "failed", "stopped early" or "stopped on purpose". Go through "changed_agents" in
+order and cover every finished one, however many there are. What you write about an agent comes from its own "final_result",
 or its "latest_message" when that is empty, and never from "parts": what is open there was found by
-someone else. Write nothing here about agents that are working or waiting. When none has finished,
+someone else. Read a result to its end: what is still open often stands last. Write nothing here about agents that are working or waiting. When none has finished,
 "findings" is an empty list.
 - "text" is a headline of 5 to 8 words. It states the result itself, with the number or the name that
   matters most, not the fact that the agent finished. The reader can open it to see the full result, so
@@ -354,15 +359,21 @@ someone else. Write nothing here about agents that are working or waiting. When 
 - If an agent failed or stopped early, say so, and why when the data does: "stopped early while adding
   the login page".
 - "open" is true when the agent's own result reports a problem that is not dealt with yet: something
-  wrong, untested or undecided, not work that is simply still to come. When it reports a problem and
+  wrong, undecided, or changed and never tested, not work that is simply still to come. When it reports a problem and
   does not say plainly that it was dealt with, "open" is true: doubt means open. "text" then names what
   is still open. When it reports no problem, or its text is "unclear", "open" is false. That an agent
-  failed or stopped early is no such problem by itself: the reader is told of that elsewhere.
+  failed or was stopped is no such problem by itself: the reader is told of that elsewhere.
+- A result often tells what was done first, and only after that what was not: what the agent left out,
+  refused, asks of others or could not do from where it was. A real problem it left there, or handed to
+  somebody else, is open, however much it fixed. "text" then names that problem and not the work done.
+  An optional idea, or a claim it looked into and found to be no problem, is not open. Nor is work that
+  was tested and only never tried on the real service, on a real account or in real use.
 - "fixes" is true when the agent dealt with a problem reported earlier on the same part, or checked that
   it is gone. "parts" says what is open there, and another agent in "changed_agents" may have reported
   it. Finding nothing new is not a fix.
-- "agents" holds the agent names, spelled exactly as given. Every finished agent appears in exactly one
-  entry. When several agents found the same thing, write ONE entry and list all of them, but only when
+- "agents" holds the agent names, spelled exactly as in "agent". Every finished agent appears in exactly
+  one entry, however many problems it reports: "text" is then how many there are and the worst of them,
+  such as "7 problems, a restart loses rows". When several agents found the same thing, write ONE entry and list all of them, but only when
   "open" and "fixes" are the same for each. The agent that found a problem and the one that fixed it
   are always two entries.
 
@@ -372,6 +383,10 @@ How "open" and "fixes" go together:
 - A check that runs forty cases and finds nothing: open false, fixes false.
 - A fix after which one of two reported cases still fails: open true, fixes true, and "text" names the
   case that still fails.
+- A fix that landed, and whose result ends in "the guide still gives the old price, which is outside my
+  folder": open true, fixes true, and "text" is "guide still gives the old price".
+- A fix that landed with tests, and whose result ends in "unproven: how a real failover behaves": open
+  false, fixes true, and "text" is what it fixed, without the word "unproven".
 
 "summary" comes last: one sentence of at most 20 words, or two very short ones, at most ${SUMMARY_ASKED}
 characters in all, on the swarm as a whole. The reader takes it in at a glance. Say how far along it is
@@ -577,6 +592,37 @@ const UNCLEAR = /^["']?unclear["']?[.!]?$/i
 /** What the model said. Where it said nothing usable, whatever it found counts as a problem still open. */
 function isOpen(said: unknown, text: string): boolean {
   return typeof said === 'boolean' ? said : !UNCLEAR.test(text)
+}
+
+/**
+ * Every name the model may call an agent by, with the agent's id: the shown
+ * one, and what it was named at its spawn. A long name is shown cut short, and
+ * the model then tends to answer with the whole one, which it reads in the
+ * task. One that could mean two agents means neither.
+ */
+export function callNames(agents: readonly Agent[], names: ReadonlyMap<string, string>): Map<string, string> {
+  const ids = new Map<string, string>()
+  const others = new Map<string, string | null>()
+
+  for (const agent of agents) {
+    ids.set(names.get(agent.id) ?? '', agent.id)
+
+    const cut = (names.get(agent.id) ?? '').replace(/\u2026$/, '')
+
+    for (const other of new Set([cut, clean(agent.name, Infinity), clean(agent.description, Infinity)])) {
+      if (other !== '') {
+        others.set(other, others.has(other) ? null : agent.id)
+      }
+    }
+  }
+
+  for (const [other, id] of others) {
+    if (id !== null && !ids.has(other)) {
+      ids.set(other, id)
+    }
+  }
+
+  return ids
 }
 
 /** The ids behind the names the model listed: known agents alone, each once, none already covered. */

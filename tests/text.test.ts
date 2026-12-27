@@ -6,6 +6,7 @@ import {
   withoutIds,
   ago,
   allLines,
+  bothEnds,
   clean,
   clip,
   firstLine,
@@ -216,6 +217,36 @@ describe('inWords', () => {
 
     loop.self = loop
     expect(inWords(loop, 100)).toMatch(/^round/)
+  })
+
+  test('data that is too long keeps a piece of every field, and the short ones whole', () => {
+    const result = {
+      landed: true,
+      fixed: Array.from({ length: 40 }, (_, i) => `case ${i} of the cart adds up now`),
+      story: 'y'.repeat(5000),
+      refused: ['The refund is still wrong: it is outside my folder.'],
+    }
+    const words = inWords(result, 1000)
+
+    expect(words.length).toBeLessThanOrEqual(1000)
+    expect(words.length).toBeGreaterThan(900)
+    expect(words).toMatch(/^landed: true; fixed: case 0 of the cart/)
+    expect(words).toContain('; story: yyy')
+    expect(words).toEndWith('; refused: The refund is still wrong: it is outside my folder.')
+  })
+})
+
+describe('bothEnds', () => {
+  test('cuts a text in its middle, and leaves a short one alone', () => {
+    expect(bothEnds('short', 20)).toBe('short')
+    expect(bothEnds('Fixed the cart. Not fixed: the refund.', 25)).toBe('Fixed the cart \u2026 refund.')
+    expect(bothEnds('x'.repeat(50), 2)).toBe('x\u2026')
+  })
+
+  test('never leaves half a character', () => {
+    for (let max = 5; max < 30; max += 1) {
+      expect(bothEnds('\u{1F600}'.repeat(30), max)).not.toMatch(/(?<![\ud800-\udbff])[\udc00-\udfff]|[\ud800-\udbff](?![\udc00-\udfff])/)
+    }
   })
 })
 

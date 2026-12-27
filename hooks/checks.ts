@@ -6,7 +6,7 @@
 
 import type { Agent, Call, Limits, Problem, ProblemKind } from '../types'
 
-import { isActive, outcome } from './agents'
+import { isActive, isStoppedOnPurpose, outcome } from './agents'
 import { ago, firstLine, hash, plural, shortPath } from './text'
 
 // The order problems are listed in: what is going wrong right now comes
@@ -18,9 +18,10 @@ const KIND_ORDER: readonly ProblemKind[] = ['clashing', 'looping', 'stalled', 'f
 // ---------------------------------------------------------------------------
 
 /**
- * Stalled: a running agent that has done nothing for `stallMinutes`. Never
- * while a tool call is in flight, however long it takes: a 12 minute test run
- * is not a stall. Never while an ask is open either: then it is waiting on
+ * Stalled: a running agent that nothing came from for `stallMinutes`. A model
+ * that thinks for long is heard all the while (see `turn.step` in
+ * register.tsx), so it is no stall. Never while a tool call is in flight,
+ * however long it takes: neither is a 12 minute test run. Never while an ask is open either: then it is waiting on
  * the person, which the pane shows under "Needs you".
  */
 export function stalled(agent: Agent, limits: Limits, now: number): Problem | null {
@@ -366,7 +367,7 @@ function clash(path: string, holders: readonly Agent[]): Problem {
 
 /**
  * Failed or stopped early: an agent whose run is over without the work being
- * done. The key holds when it ended, so an agent that is woken and fails a
+ * done. One that somebody stopped is neither: that was meant. The key holds when it ended, so an agent that is woken and fails a
  * second time is a second problem.
  */
 export function ended(agent: Agent): Problem | null {
@@ -383,13 +384,11 @@ export function ended(agent: Agent): Problem | null {
     }
   }
 
-  if (how === 'stopped') {
-    // One that fell silent and was given up on is the same problem it was as a
-    // stall, and `when` is the moment it fell silent: it keeps that key.
-    const isGivenUp = agent.endSeenAt !== undefined
-
+  if (how === 'stopped' && !isStoppedOnPurpose(agent)) {
     return {
-      key: `${isGivenUp ? 'stalled' : 'stopped'}:${agent.id}:${when}`,
+      // It fell silent and was given up on: the same problem it was as a stall,
+      // and `endedAt` is the moment it fell silent, so it keeps that key.
+      key: `stalled:${agent.id}:${when}`,
       kind: 'stopped',
       agentIds: [agent.id],
       evidence: whenStopped(agent),
@@ -418,17 +417,9 @@ function whyFailed(agent: Agent): string {
   return 'with no message'
 }
 
-function whenStopped(agent: Agent): string {
-  if (agent.endedAt === undefined) {
-    return 'before it finished'
-  }
-
-  const worked = `after ${ago(agent.endedAt - agent.startedAt)}`
-
-  // Nobody saw it stop: it fell silent, and after a while that was taken as the end.
-  return agent.endSeenAt === undefined
-    ? worked
-    : `${worked} (not heard from for ${ago(agent.endSeenAt - agent.endedAt)}, so taken as stopped)`
+/** Nobody saw it stop: it fell silent, and after a while that was taken as the end. */
+function whenStopped({ startedAt, endedAt = startedAt, endSeenAt = endedAt }: Agent): string {
+  return `after ${ago(endedAt - startedAt)} (not heard from for ${ago(endSeenAt - endedAt)}, so taken as stopped)`
 }
 
 // ---------------------------------------------------------------------------

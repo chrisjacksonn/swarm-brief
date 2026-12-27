@@ -18,7 +18,7 @@
 | `/swarm-brief <agent name>` | Sums up that agent in a few lines |
 | `/swarm-brief ask <agent name> <message>` | Sends that agent your message |
 
-A colored strip shows every agent: green done, amber needs you, red wrong, gray working. Agents named after the same part share a row (`build checkout`, `fix checkout (2)`), and healthy rows fold into one line. Click any row to open it. A final wrap-up shows what is left for you.
+A colored strip shows every agent: green done, amber needs you, red wrong, gray working or stopped. Agents named after the same part share a row (`build checkout`, `fix checkout (2)`), and healthy rows fold into one line. Click any row to open it. A final wrap-up shows what is left for you.
 
 The pane opens by itself at 4 running agents in a terminal 144+ columns wide.
 
@@ -35,12 +35,12 @@ To remove it: `claude plugin uninstall swarm-brief@swarm-brief`
 ## What it flags
 
 - **Needs you:** a permission prompt, question or plan has waited 10 seconds.
-- **Stalled:** no activity or running tool call for 5 minutes.
+- **Stalled:** nothing from the agent or its model for 5 minutes, with no tool running.
 - **Looping:** the same tool call failed 3 times in a row, or was made 4 times and brought nothing new.
 - **Clashing:** two agents at work edited the same file.
-- **Failed:** an agent failed or was stopped.
+- **Failed:** an agent failed, or went silent for good.
 
-Each brings a popup and a row above the prompt. Click the row to open that agent.
+Each brings a popup and a row above the prompt. Click the row to open that agent. Agents stopped on purpose are not flagged: they share one gray line.
 
 Not seen: web fetch and search prompts, and shell edits.
 

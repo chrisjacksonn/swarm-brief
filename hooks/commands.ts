@@ -3,7 +3,7 @@
 
 import type { Agent, Limits, Problem, ProblemKind } from '../types'
 
-import { isEnded, openAsks, outcome } from './agents'
+import { isEnded, isStoppedOnPurpose, openAsks, outcome } from './agents'
 import { ago, clean, clip, firstLine, problemWords } from './text'
 
 // ---------------------------------------------------------------------------
@@ -468,7 +468,7 @@ function stateWords(agent: Agent, limits: Limits, now: number): string {
     case 'failed':
       return `failed${end}`
     case 'killed':
-      return `stopped early${end}`
+      return `stopped ${isStoppedOnPurpose(agent) ? 'on purpose' : 'early'}${end}`
   }
 }
 

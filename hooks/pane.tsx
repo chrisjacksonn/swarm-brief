@@ -4,7 +4,7 @@ import type { ElementTable, RenderElement } from 'claude-code'
 
 import type { Brief, Mark, Part, Step } from '../types'
 
-import { settledNote } from './brief'
+import { settledNote, stoppedNote } from './brief'
 import { rowsOf } from './text'
 
 /** The elements the pane draws with: the table of every surface has these three. */
@@ -22,8 +22,8 @@ export type PaneView = {
 }
 
 // The most rows a section shows until the person asks for the rest. What is in
-// progress and fine is one line until then.
-const ROWS = { look: 12, progress: 0, settled: 5 } as const
+// progress and fine is one line until then, and so is what was stopped on purpose.
+const ROWS = { look: 12, progress: 0, stopped: 0, settled: 5 } as const
 // The most rows it ever shows, and the most agents of one part. One pane may
 // draw 100,000 characters in all, and what stands last would be lost past it.
 const MOST_ROWS = 100
@@ -42,6 +42,7 @@ const MARKS = {
   wrong: { sign: '\u2715', color: 'error' },
   done: { sign: '\u2713', color: 'success' },
   working: { sign: '\u00b7', color: 'inactive' },
+  stopped: { sign: '-', color: 'subtle' },
 } as const satisfies Record<Mark, { sign: string; color: string }>
 
 /** What a row is remembered by once it is opened: a part, one agent of it, or the rest of a section. */
@@ -63,9 +64,9 @@ export function toggled(open: readonly string[], key: string): string[] {
 
 /**
  * The pane's whole tree, top to bottom: how many agents on how many parts, the
- * counts, a strip with a block for each agent, the summary, the three groups
- * of parts, the stale note, then the Caught up button beside the brief's own
- * token use. A part opens on a click to the agents that worked on it, and an
+ * counts, a strip with a block for each agent and the summary, which all stay
+ * in sight while the groups of parts under them scroll, then the stale note
+ * and the Caught up button beside the brief's own token use. A part opens on a click to the agents that worked on it, and an
  * agent to all it said.
  */
 export function drawPane(
@@ -85,9 +86,13 @@ export function drawPane(
   }
 
   const isFolded = brief.settled.length > ROWS.settled && !view.open.includes(allKey('settled'))
-  const isWatching = view.open.includes(allKey('progress'))
-  // One width for the names of all three groups, so that the texts line up.
-  const named = [...brief.look, ...(isWatching ? brief.progress : []), ...(isFolded ? [] : brief.settled)]
+  // One width for the names of every group, so that the texts line up.
+  const named = [
+    ...brief.look,
+    ...(view.open.includes(allKey('progress')) ? brief.progress : []),
+    ...(view.open.includes(allKey('stopped')) ? brief.stopped : []),
+    ...(isFolded ? [] : brief.settled),
+  ]
   const longest = Math.max(0, ...named.map(part => Array.from(part.name).length))
   const width = Math.min(longest, NAME_CELLS, Math.max(8, Math.floor(view.columns * 0.4)))
 
@@ -98,13 +103,13 @@ export function drawPane(
       </Text>
       {brief.counts !== '' && <Text>{brief.counts}</Text>}
       {strip(ui, brief.strip, view.columns - 1)}
+      <Box marginTop={1}>
+        <Text>
+          <Text weight="bold">Summary:</Text>
+          {` ${brief.summary}`}
+        </Text>
+      </Box>
       <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
-        <Box marginTop={1}>
-          <Text>
-            <Text weight="bold">Summary:</Text>
-            {` ${brief.summary}`}
-          </Text>
-        </Box>
         {brief.look.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Text weight="bold" color="warning">
@@ -113,25 +118,9 @@ export function drawPane(
             {rows(ui, view, 'look', brief.look, width)}
           </Box>
         )}
-        {brief.progress.length > 0 && (
-          <Box flexDirection="column" marginTop={1}>
-            <Button
-              key={allKey('progress')}
-              label={isWatching ? '\u25be IN PROGRESS' : `\u25b8 ${brief.healthy}`}
-              plain
-              onPress={() => view.onToggle(allKey('progress'))}
-            >
-              {isWatching ? (
-                <Text weight="bold" color="suggestion">
-                  {'\u25be IN PROGRESS'}
-                </Text>
-              ) : (
-                <Text dimColor>{`\u25b8 ${brief.healthy}`}</Text>
-              )}
-            </Button>
-            {isWatching && rows(ui, view, 'progress', brief.progress, width)}
-          </Box>
-        )}
+        {brief.progress.length > 0 && fold(ui, view, 'progress', 'IN PROGRESS', brief.healthy, brief.progress, width)}
+        {brief.stopped.length > 0 &&
+          fold(ui, view, 'stopped', 'STOPPED ON PURPOSE', stoppedNote(brief.stopped), brief.stopped, width)}
         {brief.settled.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Text>
@@ -163,11 +152,11 @@ export function drawPane(
 
 /**
  * One block per agent, green for done, amber for who needs the person, red for
- * wrong and gray for at work. Past the width of the pane it is drawn to scale,
+ * wrong, gray for at work and dark gray for stopped on purpose. Past the width of the pane it is drawn to scale,
  * and no kind that is there at all is left out.
  */
 function strip({ Text }: PaneElements, counts: Brief['strip'], room: number): RenderElement | null {
-  const kinds = (['done', 'needs', 'wrong', 'working'] as const).filter(kind => counts[kind] > 0)
+  const kinds = (['done', 'needs', 'wrong', 'working', 'stopped'] as const).filter(kind => counts[kind] > 0)
   const total = kinds.reduce((sum, kind) => sum + counts[kind], 0)
   const width = Math.max(8, room)
 
@@ -186,6 +175,36 @@ function strip({ Text }: PaneElements, counts: Brief['strip'], room: number): Re
         <Text color={MARKS[kind].color}>{block.repeat(Math.max(1, Math.floor(counts[kind] * scale)))}</Text>
       ))}
     </Text>
+  )
+}
+
+/** A section that is one line until the person opens it. */
+function fold(
+  ui: PaneElements,
+  view: PaneView,
+  id: 'progress' | 'stopped',
+  heading: string,
+  note: string,
+  parts: readonly Part[],
+  width: number,
+): RenderElement {
+  const { Box, Text, Button } = ui
+  const isOpen = view.open.includes(allKey(id))
+  const label = isOpen ? `\u25be ${heading}` : `\u25b8 ${note}`
+
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Button key={allKey(id)} label={label} plain onPress={() => view.onToggle(allKey(id))}>
+        {isOpen ? (
+          <Text weight="bold" color={id === 'progress' ? 'suggestion' : 'inactive'}>
+            {label}
+          </Text>
+        ) : (
+          <Text dimColor>{label}</Text>
+        )}
+      </Button>
+      {isOpen && rows(ui, view, id, parts, width)}
+    </Box>
   )
 }
 
@@ -232,7 +251,7 @@ function rows(
   if (more > 0 && isAll) {
     // More than one pane can draw. Never seen in practice.
     drawn.push(<Text dimColor>{` +${more} more`}</Text>)
-  } else if (id !== 'progress' && parts.length > ROWS[id]) {
+  } else if (ROWS[id] > 0 && parts.length > ROWS[id]) {
     drawn.push(
       <Button
         key={allKey(id)}

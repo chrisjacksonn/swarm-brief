@@ -970,15 +970,10 @@ describe('ended', () => {
     expect(ended(agent({ state: 'failed', endReason: 'error', answer: ' \n\n' }))?.evidence).toBe('on an API error')
   })
 
-  test('a killed agent is reported as stopped, with the time it worked', () => {
-    const killed = agent({ state: 'killed', startedAt: NOW - 12 * MINUTE, endedAt: NOW })
-
-    expect(ended(killed)).toEqual({
-      key: `stopped:${ID}:${NOW}`,
-      kind: 'stopped',
-      agentIds: [ID],
-      evidence: 'after 12m',
-    })
+  test('one that somebody stopped is no problem: that was meant', () => {
+    expect(ended(agent({ state: 'killed', startedAt: NOW - 12 * MINUTE, endedAt: NOW }))).toBeNull()
+    expect(ended(agent({ state: 'killed', endReason: 'aborted', endedAt: NOW }))).toBeNull()
+    expect(ended(agent({ state: 'killed' }))).toBeNull()
   })
 
   test('an agent that was given up on says how long nothing was heard of it', () => {
@@ -989,7 +984,11 @@ describe('ended', () => {
       endSeenAt: NOW,
     })
 
-    expect(ended(silent)?.evidence).toBe('after 5m (not heard from for 15m, so taken as stopped)')
+    expect(ended(silent)).toMatchObject({
+      kind: 'stopped',
+      agentIds: [ID],
+      evidence: 'after 5m (not heard from for 15m, so taken as stopped)',
+    })
     // It was announced as stalled already, and it is the same silence.
     expect(ended(silent)?.key).toBe(stalled(agent({ lastActivityAt: NOW - 15 * MINUTE }), LIMITS, NOW)?.key)
   })
@@ -999,10 +998,6 @@ describe('ended', () => {
     const second = ended(agent({ state: 'failed', endedAt: NOW + 10 * MINUTE }))
 
     expect(second?.key).not.toBe(first?.key)
-  })
-
-  test('a killed agent with no known end was stopped before it finished', () => {
-    expect(ended(agent({ state: 'killed' }))?.evidence).toBe('before it finished')
   })
 
   test('completed and running agents are no problem, nor are waiting or pending ones', () => {
@@ -1035,12 +1030,14 @@ describe('findProblems', () => {
     agent({ id: 'id-loop', name: 'auth-fix', ...history(fail, fail, fail) }),
     agent({ id: 'id-quiet', name: 'api-docs', lastActivityAt: NOW - 7 * MINUTE }),
     agent({
-      id: 'id-killed',
+      id: 'id-gone',
       name: 'old-scan',
       state: 'killed',
-      startedAt: NOW - 20 * MINUTE,
-      endedAt: NOW - 8 * MINUTE,
+      startedAt: NOW - 40 * MINUTE,
+      endedAt: NOW - 28 * MINUTE,
+      endSeenAt: NOW - 13 * MINUTE,
     }),
+    agent({ id: 'id-called-off', name: 'spare', state: 'killed', endReason: 'aborted', endedAt: NOW - 8 * MINUTE }),
     agent({ id: 'id-failed', name: 'dep-scan', state: 'failed', endReason: 'error', endedAt: NOW - MINUTE }),
     agent({ id: 'id-edit-2', name: 'ui-pass', cwd: '/repo', edited: { [file]: NOW } }),
     agent({ id: 'id-edit-1', name: 'css-pass', cwd: '/repo', edited: { [file]: NOW } }),
@@ -1075,10 +1072,10 @@ describe('findProblems', () => {
         evidence: 'on an API error',
       },
       {
-        key: `stopped:id-killed:${NOW - 8 * MINUTE}`,
+        key: `stalled:id-gone:${NOW - 28 * MINUTE}`,
         kind: 'stopped',
-        agentIds: ['id-killed'],
-        evidence: 'after 12m',
+        agentIds: ['id-gone'],
+        evidence: 'after 12m (not heard from for 15m, so taken as stopped)',
       },
     ])
   })

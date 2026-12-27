@@ -281,8 +281,8 @@ export type Tokens = { calls: number; input: number; output: number }
 // What `$.state` holds for the mod (survives a hot reload)
 // ---------------------------------------------------------------------------
 
-/** What the mark at the start of a row says: waits on you or still open, wrong, done, at work. */
-export type Mark = 'needs' | 'wrong' | 'done' | 'working'
+/** What the mark at the start of a row says: waits on you or still open, wrong, done, at work, stopped on purpose. */
+export type Mark = 'needs' | 'wrong' | 'done' | 'working' | 'stopped'
 
 /** One agent in the story of a part. */
 export type Step = {
@@ -347,6 +347,8 @@ export type Brief = {
   progress: Part[]
   /** `3 working fine  longest: search, 9m`: what stands for the parts in progress until they are opened. */
   healthy: string
+  /** Parts whose work somebody called off, with no problem open that is known of. */
+  stopped: Part[]
   /** Everything else, with what is new since the person last looked first. */
   settled: Part[]
   /** Set when the last model call failed: how old the written part is, and why. */

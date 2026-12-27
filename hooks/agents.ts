@@ -38,6 +38,14 @@ export function outcome(agent: Agent): 'done' | 'failed' | 'stopped' | undefined
 }
 
 /**
+ * True when somebody stopped the agent: the person, or Claude for them. False
+ * for one that only fell silent and was given up on.
+ */
+export function isStoppedOnPurpose(agent: Agent): boolean {
+  return agent.state === 'killed' && agent.endSeenAt === undefined
+}
+
+/**
  * When an agent last finished something, as news: the end of its run, or for
  * one that rests between turns the end of its latest turn. Undefined while it
  * is at work.

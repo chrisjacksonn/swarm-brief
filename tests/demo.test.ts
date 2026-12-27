@@ -154,7 +154,7 @@ describe('the story, beat by beat', () => {
       expect(brief.progress).toEqual([])
       expect(names(brief.settled)).toEqual(['deploy', 'checkout', 'search', 'emails', 'catalog'])
       expect(brief.settled.every(part => part.mark === 'done' && part.isNew)).toBe(true)
-      expect(brief.strip).toEqual({ done: 11, needs: 0, wrong: 1, working: 0 })
+      expect(brief.strip).toEqual({ done: 11, needs: 0, wrong: 1, working: 0, stopped: 0 })
       expect(brief.title).toContain('14m')
       expect(brief.counts).toContain('12 agents on 6 parts')
       expect(brief.counts).toContain('24 files edited')

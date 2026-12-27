@@ -1491,19 +1491,19 @@ describe('noteTurnEnd', () => {
     expect(t.swarmEndedAt).toBeNull()
   })
 
-  test('keeps the first 4000 characters of a long answer, and never half a character', () => {
+  test('keeps 8000 characters of a long answer: its start, and its end, where what is still open tends to stand', () => {
     const t = spawned()
 
-    noteTurnEnd(t, 'a1', { answer: 'x'.repeat(5000), reason: 'answer' }, T0 + MINUTE)
+    noteTurnEnd(t, 'a1', { answer: 'x'.repeat(7999), reason: 'answer' }, T0 + MINUTE)
 
-    expect(agentOf(t).answer).toHaveLength(4000)
+    expect(agentOf(t).answer).toBe('x'.repeat(7999))
 
-    // The 4000th character is the first half of an emoji, which goes whole.
-    const answer = `${'x'.repeat(3999)}\u{1F600} and more`
+    const answer = `Fixed the cart. ${'x'.repeat(20_000)} Not fixed: the refund.`
 
     noteTurnEnd(t, 'a1', { answer, reason: 'answer' }, T0 + 2 * MINUTE)
 
-    expect(agentOf(t).answer).toBe('x'.repeat(3999))
+    expect(agentOf(t).answer).toHaveLength(8000)
+    expect(agentOf(t).answer).toMatch(/^Fixed the cart\. x+ \u2026 x+ Not fixed: the refund\.$/)
   })
 
   test('an empty answer does not replace an earlier one', () => {

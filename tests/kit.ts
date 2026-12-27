@@ -94,6 +94,8 @@ export function world(on: On, options: Options = {}) {
     unviewable: [] as string[],
     logs: [] as string[],
     prompts: [] as { at: number; prompt: string }[],
+    /** How many pieces a model's answer to an agent comes in. */
+    thoughts: 1,
     reply: '{"findings":[],"summary":"All agents are working."}',
     listTakes: 0,
     messages: [] as { to: unknown; text: string }[],
@@ -122,6 +124,14 @@ export function world(on: On, options: Options = {}) {
       : { result: { ran: command } }
   })
   on('turn.complete', (_, e) => ({ text: e.answer }))
+  // A model that thinks for as long as it is asked for more.
+  on('turn.step', async function* (_, e) {
+    for (let i = 0; i < w.thoughts; i += 1) {
+      yield { kind: 'thinking', index: 0, text: `thought ${i}` }
+    }
+
+    return { turnId: e.turnId, index: e.index, answer: 'thought through', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
   on('ui.open', (_, e) => {
     w.opened.push(e.id)
     w.pane = w.isNarrow ? 'undrawn' : 'drawn'

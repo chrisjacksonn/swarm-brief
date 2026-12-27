@@ -2,7 +2,7 @@
 
 import type { Agent, Brief, Finding, Limits, Mark, Memo, Part, Problem, ProblemKind, Step } from '../types'
 
-import { finishedAt, nameAgents, openAsks, outcome } from './agents'
+import { finishedAt, isStoppedOnPurpose, nameAgents, openAsks, outcome } from './agents'
 import { placeAgents } from './parts'
 import type { Place } from './parts'
 import {
@@ -37,7 +37,7 @@ export type BriefInput = {
   isRejoined?: boolean
 }
 
-// The most an opened agent says: all that is kept of an answer.
+// The most an opened agent says.
 const MAX_FULL = 4000
 // How far into an answer its first line is looked for.
 const HEAD = 600
@@ -70,7 +70,7 @@ type Judged = {
   key: string
   name: string
   fullName?: string
-  state: 'look' | 'progress' | 'settled'
+  state: 'look' | 'progress' | 'stopped' | 'settled'
   /** In the order they started. */
   agents: Agent[]
   /** What is wrong with it, the most pressing first. */
@@ -90,6 +90,7 @@ type Swarm = {
   partCount: number
   look: Judged[]
   progress: Judged[]
+  stopped: Judged[]
   settled: Judged[]
 }
 
@@ -176,6 +177,7 @@ function judge(input: BriefInput): Swarm {
     ),
     // The longest at it first: they are the likeliest to be stuck.
     progress: inState('progress').sort((a, b) => startOf(a) - startOf(b)),
+    stopped: inState('stopped').sort((a, b) => endOf(b) - endOf(a)),
     settled: inState('settled').sort((a, b) => endOf(b) - endOf(a)),
   }
 }
@@ -224,10 +226,11 @@ function troublesOf(input: BriefInput, names: ReadonlyMap<string, string>): Map<
 }
 
 /**
- * Whether a part needs a look, is in progress or is settled. It needs a look
- * while one of its agents waits on the person or looks wrong, while one ended
- * badly and nobody took over, and while a problem one of them reported is
- * neither dealt with nor in anybody's hands.
+ * Whether a part needs a look, is in progress, was stopped or is settled. It
+ * needs a look while one of its agents waits on the person or looks wrong,
+ * while one ended badly and nobody took over, and while a problem one of them
+ * reported is neither dealt with nor in anybody's hands. One that somebody
+ * stopped is no problem in itself: what it was to deal with may be.
  */
 function decide(part: Judged, troubled: ReadonlyMap<string, Trouble[]>, said: Said, caughtUpAt: number): void {
   const atWork = part.agents.filter(agent => outcome(agent) === undefined)
@@ -260,7 +263,14 @@ function decide(part: Judged, troubled: ReadonlyMap<string, Trouble[]>, said: Sa
   }
 
   part.troubles.sort((a, b) => a.rank - b.rank || a.at - b.at)
-  part.state = part.troubles.length > 0 ? 'look' : atWork.length > 0 ? 'progress' : 'settled'
+  const isCalledOff = part.agents.some(agent => {
+    const end = finishedAt(agent) ?? 0
+
+    return isStoppedOnPurpose(agent) && end > caughtUpAt && !isTakenOver(agent, end, part.agents)
+  })
+
+  part.state =
+    part.troubles.length > 0 ? 'look' : atWork.length > 0 ? 'progress' : isCalledOff ? 'stopped' : 'settled'
 }
 
 /** True when another agent of the part began after this one ended badly, and has not ended badly itself. */
@@ -379,6 +389,7 @@ export function buildBrief(input: BriefInput): Brief {
     look: swarm.look.map(part => drawn(swarm, part, cut => lookText(swarm, part, cut), lookMark(part))),
     progress: swarm.progress.map(part => drawn(swarm, part, cut => progressText(swarm, part, cut), 'working')),
     healthy: healthyNote(swarm),
+    stopped: swarm.stopped.map(part => drawn(swarm, part, cut => cut(stoppedText(swarm, part)), 'stopped')),
     settled: swarm.settled.map(part => drawn(swarm, part, cut => settledText(part, swarm.said, cut), settledMark(part))),
     stale: staleNote(memo, now),
     footer: footerLine(memo),
@@ -454,7 +465,7 @@ function endCounts(swarm: Swarm): string {
 
 /** How many agents are done, need the person, are wrong or at work: one block each in the strip. */
 function stripOf({ current, input }: Swarm): Record<Mark, number> {
-  const strip: Record<Mark, number> = { done: 0, needs: 0, wrong: 0, working: 0 }
+  const strip: Record<Mark, number> = { done: 0, needs: 0, wrong: 0, working: 0, stopped: 0 }
   const wrong = new Set(input.problems.flatMap(problem => problem.agentIds))
 
   for (const agent of current) {
@@ -462,11 +473,13 @@ function stripOf({ current, input }: Swarm): Record<Mark, number> {
     const isAsking = openAsks(agent, input.limits, input.now).length > 0
     const mark: Mark = isAsking
       ? 'needs'
-      : how === 'failed' || how === 'stopped' || wrong.has(agent.id)
-        ? 'wrong'
-        : how === 'done'
-          ? 'done'
-          : 'working'
+      : isStoppedOnPurpose(agent)
+        ? 'stopped'
+        : how === 'failed' || how === 'stopped' || wrong.has(agent.id)
+          ? 'wrong'
+          : how === 'done'
+            ? 'done'
+            : 'working'
 
     strip[mark] += 1
   }
@@ -495,7 +508,11 @@ function lookMark(part: Judged): Mark {
 }
 
 function settledMark(part: Judged): Mark {
-  return part.agents.some(agent => outcome(agent) === 'done') ? 'done' : 'wrong'
+  return part.agents.some(agent => outcome(agent) === 'done')
+    ? 'done'
+    : part.agents.some(isStoppedOnPurpose)
+      ? 'stopped'
+      : 'wrong'
 }
 
 /** A part as the pane draws it, with a row for each of its agents. */
@@ -572,7 +589,20 @@ function settledText(part: Judged, said: Said, cut: Cut): string {
     }
   }
 
-  return byEnd.some(agent => outcome(agent) === 'done') ? 'finished' : 'ended early'
+  return byEnd.some(agent => outcome(agent) === 'done') ? 'finished' : 'ended before it was done'
+}
+
+/** `stopped on purpose after 2m`. */
+function stoppedWords(agent: Agent): string {
+  return agent.endedAt === undefined ? 'stopped on purpose' : `stopped on purpose after ${ago(agent.endedAt - agent.startedAt)}`
+}
+
+/** The same for the latest one of a part, with which of its agents that was: `fix 2: stopped on purpose after 2m`. */
+function stoppedText({ steps }: Swarm, part: Judged): string {
+  const latest = part.agents.filter(isStoppedOnPurpose).sort((a, b) => (finishedAt(b) ?? 0) - (finishedAt(a) ?? 0))[0]
+  const step = latest === undefined || part.agents.length === 1 ? '' : (steps.get(latest.id) ?? '')
+
+  return `${step === '' ? '' : `${step}: `}${latest === undefined ? '' : stoppedWords(latest)}`
 }
 
 /** One agent of a part, in a few words. */
@@ -588,7 +618,9 @@ function stepOf(swarm: Swarm, part: Judged, agent: Agent): Step {
       ? doingWords(agent, input.now, 200)
       : how === 'done'
         ? (swarm.said.finding(agent) ?? (swarm.said.head(agent) || 'finished'))
-        : KIND_WORDS[how])
+        : isStoppedOnPurpose(agent)
+          ? stoppedWords(agent)
+          : KIND_WORDS[how])
   const text = inShort(said)
   // An answer is long, and there may be hundreds: it is only read in full once it is opened.
   const answered = how === undefined ? 0 : (agent.answer?.trim().length ?? 0)
@@ -609,11 +641,13 @@ function stepOf(swarm: Swarm, part: Judged, agent: Agent): Step {
         : 'wrong'
       : how === undefined
         ? 'working'
-        : how !== 'done'
-          ? 'wrong'
-          : reported
-            ? 'needs'
-            : 'done'
+        : isStoppedOnPurpose(agent)
+          ? 'stopped'
+          : how !== 'done'
+            ? 'wrong'
+            : reported
+              ? 'needs'
+              : 'done'
 
   return { id: agent.id, mark, who, text: hasMore ? withMore(text) : text, hasMore }
 }
@@ -751,6 +785,11 @@ export function partNotes(input: BriefInput): PartNote[] {
         (part.open === undefined ? '' : `open problem from ${said(part, part.open.agent, part.open.text)}; now `) +
         progressText(swarm, part, inShort),
     })),
+    ...swarm.stopped.map(part => ({
+      part: part.name,
+      state: 'stopped on purpose' as const,
+      text: stoppedText(swarm, part),
+    })),
     ...swarm.settled.map(part => ({
       part: part.name,
       state: 'settled' as const,
@@ -790,6 +829,15 @@ function footerLine(memo: Memo): string | null {
   return `brief so far: ${kilo(input + output)} tokens, ${plural(calls, 'call', 'calls')}`
 }
 
+/** `stopped on purpose: limit, site and 3 more`. */
+export function stoppedNote(stopped: readonly Part[]): string {
+  const names = stopped.map(part => part.name)
+
+  return `stopped on purpose: ${
+    names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ')
+  }`
+}
+
 /** `SETTLED  13 parts, 6 new`: what stands beside the heading of the settled parts. */
 export function settledNote(settled: readonly Part[]): string {
   const fresh = settled.filter(part => part.isNew).length
@@ -811,6 +859,7 @@ export function briefText(brief: Brief): string {
     `Summary: ${brief.summary}`,
     ...rows(brief.isOver ? 'Left for you:' : 'Needs a look:', brief.look),
     ...rows('In progress:', brief.progress),
+    ...(brief.stopped.length === 0 ? [] : [`Stopped on purpose: ${brief.stopped.map(part => part.name).join(', ')}`]),
     ...(brief.settled.length > FEW
       ? [`Settled (${settledNote(brief.settled)}): ${brief.settled.map(part => part.name).join(', ')}`]
       : rows('Settled:', brief.settled)),

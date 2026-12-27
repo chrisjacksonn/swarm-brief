@@ -113,6 +113,8 @@ const SHORT_WORDS = 8
 // One or two words over is left whole: an ellipsis would hide next to nothing.
 const SPARE_WORDS = 2
 const SHORT_CHARS = 60
+// Data with more fields than this is a table and no report: only its first ones are read.
+const MAX_FIELDS = 40
 // How long ago or for how long, at the end of a line: `(2m)`, `(for 3m)`, `(1h 5m ago)`.
 const AGE = / \((?:for )?(?:<1m|\d[\dhm ]*)(?: ago)?\)$/
 // Words that leave a text hanging when it ends on them.
@@ -256,10 +258,75 @@ export function problemWords(what: string, evidence: string): string {
 }
 
 /**
- * Data as a person would read it: `$0.045 per hour; region: us-east-2`. The
- * first text needs no label: it is nearly always the result itself. Never throws, and stops once it has `max` characters.
+ * A text cut to `max` characters from its middle: how an answer starts says
+ * what it is about, and what is still open tends to stand at its end.
  */
-export function inWords(value: unknown, max: number, depth = 0): string {
+export function bothEnds(text: string, max: number): string {
+  const gap = ' \u2026 '
+
+  if (text.length <= max || max <= gap.length) {
+    return clip(text, max)
+  }
+
+  const end = Math.floor((max - gap.length) * 0.4)
+
+  // Without half a surrogate pair or a second space on either side of the gap.
+  const head = text.slice(0, max - gap.length - end).replace(/[\ud800-\udbff]$/, '')
+  const tail = end === 0 ? '' : text.slice(-end).replace(/^[\udc00-\udfff]/, '')
+
+  return `${head.trimEnd()}${gap}${tail.trimStart()}`
+}
+
+/**
+ * The most each text may take so that together they stay within `max`: the
+ * short ones stay whole and the long ones share what is left.
+ */
+function fairShare(lengths: readonly number[], max: number): number {
+  let left = max
+  let share = max
+
+  ;[...lengths]
+    .sort((a, b) => a - b)
+    .forEach((length, index) => {
+      share = Math.floor(left / (lengths.length - index))
+      left -= Math.min(length, share)
+    })
+
+  return Math.max(0, share)
+}
+
+/**
+ * Data as a person would read it: `$0.045 per hour; region: us-east-2`. The
+ * first text needs no label: it is nearly always the result itself. Longer
+ * than `max` characters, each of its fields is cut, so that none is left out:
+ * the last one may be the one that says what is still open. Never throws.
+ */
+export function inWords(value: unknown, max: number): string {
+  // Twice as much is read: what comes to more than `max` did not fit.
+  const whole = wordsOf(value, max * 2, 0, true)
+
+  if (whole.length <= max || typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return clean(whole, max)
+  }
+
+  const said: string[] = []
+
+  for (const [key, entry] of Object.entries(value).slice(0, MAX_FIELDS)) {
+    const words = wordsOf({ [key]: entry }, max, 0, said.length === 0)
+
+    if (words !== '') {
+      said.push(words)
+    }
+  }
+
+  // Each with the `; ` after it.
+  const share = fairShare(said.map(words => words.length + 2), max)
+
+  return clean(said.map(words => clean(words, share - 2)).join('; '), max)
+}
+
+/** `isFirst` is true where nothing was said before: a text that opens the whole needs no label. */
+function wordsOf(value: unknown, max: number, depth: number, isFirst: boolean): string {
   if (typeof value === 'string') {
     const text = clean(value, max)
 
@@ -280,13 +347,13 @@ export function inWords(value: unknown, max: number, depth = 0): string {
   let length = 0
 
   for (const [key, entry] of Object.entries(value)) {
-    const words = inWords(entry, max, depth + 1)
+    const words = wordsOf(entry, max, depth + 1, false)
 
     if (words === '') {
       continue
     }
 
-    const isLead = depth === 0 && parts.length === 0 && typeof entry === 'string'
+    const isLead = isFirst && parts.length === 0 && typeof entry === 'string'
     const part = isList || isLead ? words : `${clean(key, 40).replace(/_/g, ' ')}: ${words}`
 
     parts.push(part)

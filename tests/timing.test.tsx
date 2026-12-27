@@ -15,6 +15,7 @@ import {
   changedIn,
   drawn,
   edit,
+  idOf,
   listed,
   pressCaughtUp,
   spawn,
@@ -256,6 +257,37 @@ describe('an agent that rests, or is woken for new work', () => {
 })
 
 describe('silence', () => {
+  test('an agent that thinks for half an hour is at work, and one the model went quiet on is stalled', async ($, on) => {
+    const w = world(on)
+
+    w.thoughts = 30
+    await start($)
+    await spawn($, w, 'wf-a', { isWorkflow: true })
+    await bash($, 'wf-a', 'ls')
+
+    const step = { turnId: 'turn-wf-a', index: 1, model: 'opus', messageCount: 3, agentId: idOf('wf-a') }
+    const stream = $.turn.step(step)
+    const heard: string[] = []
+
+    for (let i = 0; i < 30; i += 1) {
+      const { value } = await stream.next()
+
+      heard.push(JSON.stringify(value))
+      await w.clock.advance(MINUTE)
+      expect(await drawn($)).not.toMatch(/stalled|stopped/)
+    }
+
+    expect(w.notified).toEqual([])
+    // Every piece went on as it came, in its order.
+    expect(heard.map(piece => /thought \d+/.exec(piece)?.[0])).toEqual(heard.map((_, i) => `thought ${i}`))
+
+    await w.clock.advance(5 * MINUTE)
+    expect(await drawn($)).toMatch(/wf-a:?\sstalled, quiet for \d+m/)
+
+    // And so did the whole answer.
+    expect(await stream.next()).toMatchObject({ done: true, value: { answer: 'thought through' } })
+  })
+
   test("a workflow's agent that falls silent is announced once, first as stalled and then as stopped", async ($, on) => {
     const w = world(on)
 

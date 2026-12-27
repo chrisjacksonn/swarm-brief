@@ -6,6 +6,7 @@ import type { Change, PartNote } from '../hooks/written'
 import {
   addUsage,
   buildRequest,
+  callNames,
   decideWrite,
   fingerprint,
   hasNews,
@@ -622,7 +623,8 @@ describe('pickChanges', () => {
 
     expect(change?.task).toBe('Scan the dependencies: Check\u2026')
     expect(change?.latest_message).toBe(`${'m'.repeat(11)}\u2026`)
-    expect(change?.final_result).toBe(`${'r'.repeat(19)}\u2026`)
+    // Its end is sent too: that is where an agent tends to say what is still open.
+    expect(change?.final_result).toBe(`${'r'.repeat(11)} \u2026 ${'r'.repeat(6)}`)
   })
 
   test('with the usual limits a long result keeps 1200 characters and a long message 400', () => {
@@ -677,7 +679,8 @@ describe('pickChanges', () => {
     expect(only(agent({ name: 'scout', asks: [ask] }))?.status).toBe('waiting on the user')
     expect(only(agent({ name: 'scout', state: 'completed', endedAt: 5000 }))?.status).toBe('done')
     expect(only(agent({ name: 'scout', state: 'failed', endedAt: 5000 }))?.status).toBe('failed')
-    expect(only(agent({ name: 'scout', state: 'killed', endedAt: 5000 }))?.status).toBe('stopped early')
+    expect(only(agent({ name: 'scout', state: 'killed', endedAt: 5000 }))?.status).toBe('stopped on purpose')
+    expect(only(agent({ name: 'scout', state: 'killed', endedAt: 5000, endSeenAt: 9000 }))?.status).toBe('stopped early')
   })
 
   test('every active state reads as working, and a teammate at rest as what it is', () => {
@@ -776,7 +779,7 @@ describe('pickChanges', () => {
 
     expect(picked.changes).toHaveLength(60)
     expect(picked.skipped).toBe(10)
-    expect(picked.changes[0]?.final_result).toBe('Fixed the\u2026')
+    expect(picked.changes[0]?.final_result).toHaveLength(10)
   })
 })
 
@@ -913,7 +916,7 @@ describe('buildRequest', () => {
   })
 
   test('the system text names every state a part can be in and every way an agent can end', () => {
-    for (const word of ['needs a look', 'in progress', 'settled', 'done', 'failed', 'stopped early']) {
+    for (const word of ['needs a look', 'in progress', 'settled', 'done', 'failed', 'stopped early', 'stopped on purpose']) {
       expect(rules()).toContain(`"${word}"`)
     }
   })
@@ -1052,6 +1055,34 @@ function flags(over: Record<string, unknown>): { isOpen?: boolean; isFix?: boole
 
   return { isOpen: parsed?.findings[0]?.isOpen, isFix: parsed?.findings[0]?.isFix }
 }
+
+describe('callNames', () => {
+  const cache = ended({ id: 'a1', description: 'attack services/checkout-totals (1)' })
+  const again = ended({ id: 'a2', description: 'attack services/checkout-totals (2)', name: 'cache-2' })
+  const shown = new Map([['a1', 'attack services/checkout-totals\u2026'], ['a2', 'attack services/checkout-totals\u2026 #2']])
+
+  test('a name that is shown cut short is known in full too', () => {
+    const ids = callNames([cache, again], shown)
+    const said = (name: string) =>
+      parseReply(`{"findings":[{"text":"loses rows","open":true,"fixes":false,"agents":["${name}"]}],"summary":"Fine."}`, ids)
+        ?.findings[0]?.agentIds
+
+    expect(said('attack services/checkout-totals\u2026')).toEqual(['a1'])
+    expect(said('attack services/checkout-totals')).toEqual(['a1'])
+    expect(said('attack services/checkout-totals (1)')).toEqual(['a1'])
+    expect(said('attack services/checkout-totals\u2026 #2')).toEqual(['a2'])
+    expect(said('attack services/checkout-totals (2)')).toEqual(['a2'])
+    expect(said('cache-2')).toEqual(['a2'])
+  })
+
+  test('a name that could mean two agents means neither, and a shown name comes first', () => {
+    const twins = [ended({ id: 'a1', description: 'scan' }), ended({ id: 'a2', description: 'scan' })]
+    const ids = callNames(twins, new Map([['a1', 'scan #1'], ['a2', 'scan #2']]))
+
+    expect([...ids.keys()]).toEqual(['scan #1', 'scan #2'])
+    expect(callNames([cache, again], new Map([['a1', 'cache-2'], ['a2', 'other']])).get('cache-2')).toBe('a1')
+  })
+})
 
 describe('parseReply', () => {
   test('reads plain JSON', () => {

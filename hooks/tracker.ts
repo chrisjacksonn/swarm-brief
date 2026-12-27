@@ -17,14 +17,14 @@ import type {
 } from '../types'
 
 import { isActive, isEnded } from './agents'
-import { clean, clip, hash, inWords, resolvePath, shortPath, stable } from './text'
+import { bothEnds, clean, clip, hash, inWords, resolvePath, shortPath, stable } from './text'
 
 // Finished calls kept for each agent.
 const MAX_RECENT = 60
 // Edited paths kept for each agent.
 const MAX_EDITED = 200
 // Characters kept of a final answer.
-const MAX_ANSWER = 4000
+const MAX_ANSWER = 8000
 // The most of a command that is kept for a line the person opens, and of what
 // an agent asks: that one is read before it is approved, so it is kept whole.
 const MAX_FULL = 600
@@ -717,7 +717,7 @@ export function noteTurnEnd(t: Tracker, agentId: string, end: TurnEndNote, now: 
   }
 
   const from: Partial<TurnEndNote> = isRecord(end) ? end : {}
-  const answer = typeof from.answer === 'string' ? firstChars(from.answer, MAX_ANSWER) : ''
+  const answer = typeof from.answer === 'string' ? bothEnds(from.answer, MAX_ANSWER) : ''
   const reason = REASONS.find(known => known === from.reason)
 
   if (answer.trim() !== '') {
@@ -1186,14 +1186,6 @@ function keepEdit(agent: Agent, path: string, now: number): void {
 
     delete agent.edited[oldest[0]]
   }
-}
-
-/** The first `max` characters of a text, never ending on half of a surrogate pair. */
-function firstChars(text: string, max: number): string {
-  const last = text.charCodeAt(max - 1)
-  const isHalf = text.length > max && last >= 0xd800 && last <= 0xdbff
-
-  return text.slice(0, isHalf ? max - 1 : max)
 }
 
 // ---------------------------------------------------------------------------

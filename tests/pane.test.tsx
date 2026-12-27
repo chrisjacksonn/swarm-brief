@@ -39,8 +39,9 @@ const EMPTY: Brief = {
   isOver: false,
   title: '3 agents',
   counts: '1 done, 2 working',
-  strip: { done: 1, needs: 0, wrong: 0, working: 2 },
+  strip: { done: 1, needs: 0, wrong: 0, working: 2, stopped: 0 },
   healthy: '',
+  stopped: [],
   summary: 'Going fine so far. Nothing needs you or looks wrong.',
   look: [],
   progress: [],
@@ -72,7 +73,7 @@ const SAMPLE: Brief = {
 function stored(on: On, brief: Brief, open?: string[]): void {
   on('state.get', (_, e, next) => {
     if (e.plugin === 'swarm-brief' && e.key === 'brief') {
-      return { value: { value: { shape: 'brief-3', value: brief }, version: 1 } }
+      return { value: { value: { shape: 'brief-4', value: brief }, version: 1 } }
     }
 
     return e.plugin === 'swarm-brief' && e.key === 'open' && open !== undefined
@@ -157,6 +158,36 @@ for (const surface of SURFACES) {
       expect(await keysOf(ui)).toEqual(expect.arrayContaining(['part:mysql', 'part:soak', 'all:settled']))
       await ui.press({ key: 'all:settled' })
       expect(await keysOf(ui)).not.toContain('part:soak')
+      await ui.unmount()
+    })
+
+    test('what was stopped on purpose is one line until it is clicked', async ($, on) => {
+      const stopped = ['limit', 'site', 'redis'].map(name => part(name, 'finished', undefined, { mark: 'stopped' }))
+
+      stored(on, { ...EMPTY, stopped })
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+
+      expect((await textsOf(ui)).join('\n')).toContain('stopped on purpose: limit, site, redis')
+      expect((await textsOf(ui)).join('\n')).not.toContain('- limit')
+      await ui.press({ key: 'all:stopped' })
+      expect((await textsOf(ui)).join('\n')).toContain('STOPPED ON PURPOSE')
+      expect((await textsOf(ui)).join('\n')).not.toContain('stopped on purpose: ')
+      await ui.unmount()
+    })
+
+    test('the summary stays in sight: only what stands under it scrolls', async ($, on) => {
+      stored(on, SAMPLE)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const boxes = await ui.findAll({ type: 'Box' })
+      const scrolling = boxes.filter(box => box.props.overflowY === 'scroll')
+
+      // The other surfaces scroll the pane as a whole.
+      expect(scrolling).toHaveLength(surface === 'terminal' ? 1 : 0)
+      expect(scrolling.map(box => [box.text.includes('NEEDS A LOOK'), box.text.includes('Summary:')])).toEqual(
+        scrolling.map(() => [true, false]),
+      )
       await ui.unmount()
     })
 
@@ -334,19 +365,20 @@ describe('the strip', () => {
   }
 
   test('has a block for each agent, in the colour of how it is doing', async ($, on) => {
-    const [whole, ...kinds] = await blocks($, on, { done: 2, needs: 1, wrong: 1, working: 3 }, 60)
+    const [whole, ...kinds] = await blocks($, on, { done: 2, needs: 1, wrong: 1, working: 3, stopped: 1 }, 60)
 
     expect(kinds).toEqual([
       ['success', '\u2584\u2584\u2584 \u2584\u2584\u2584 '],
       ['warning', '\u2584\u2584\u2584 '],
       ['error', '\u2584\u2584\u2584 '],
       ['inactive', '\u2584\u2584\u2584 '.repeat(3)],
+      ['subtle', '\u2584\u2584\u2584 '],
     ])
     expect(whole?.[1]).toBe(kinds.map(kind => kind[1]).join(''))
   })
 
   test('is drawn to scale for a large swarm, and one agent in trouble still shows', async ($, on) => {
-    const [whole, ...kinds] = await blocks($, on, { done: 480, needs: 1, wrong: 1, working: 18 }, 60)
+    const [whole, ...kinds] = await blocks($, on, { done: 480, needs: 1, wrong: 1, working: 18, stopped: 0 }, 60)
 
     expect(kinds.map(kind => kind[0])).toEqual(['success', 'warning', 'error', 'inactive'])
     expect(whole?.[1].length).toBeLessThanOrEqual(59)

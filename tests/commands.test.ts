@@ -887,11 +887,15 @@ describe('agentCard', () => {
 
   test('a stopped agent with no end time leaves the time out', () => {
     expect(card(killed)).toEqual([
-      'api-docs (general-purpose): stopped early',
+      'api-docs (general-purpose): stopped on purpose',
       'Task: Scan the dependencies',
       'Nothing else seen from it yet.',
     ])
     expect(card(agent({ state: 'killed', endedAt: NOW - MINUTE }))[0]).toBe(
+      'api-docs (general-purpose): stopped on purpose 1m ago',
+    )
+    // Nobody stopped this one: it fell silent.
+    expect(card(agent({ state: 'killed', endedAt: NOW - MINUTE, endSeenAt: NOW }))[0]).toBe(
       'api-docs (general-purpose): stopped early 1m ago',
     )
     expect(card(agent({ state: 'completed' }))[0]).toBe('api-docs (general-purpose): done')
@@ -919,7 +923,7 @@ describe('agentCard', () => {
     })
 
     expect(card(cut)).toEqual([
-      'api-docs (general-purpose): stopped early 1m ago',
+      'api-docs (general-purpose): stopped on purpose 1m ago',
       'Task: Scan the dependencies',
       'Last: read package.json, 5m ago',
     ])
