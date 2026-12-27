@@ -6,6 +6,7 @@ import {
   clip,
   firstLine,
   hash,
+  inWords,
   kilo,
   plural,
   resolvePath,
@@ -185,5 +186,29 @@ describe('paths', () => {
     expect(shortPath('/repo/src/a.ts', '/repo/')).toBe('src/a.ts')
     expect(shortPath('/other/deep/down/here/a.ts', '/repo')).toBe('.../down/here/a.ts')
     expect(shortPath('/a/b.ts', undefined)).toBe('/a/b.ts')
+  })
+})
+
+describe('inWords', () => {
+  test('data reads like a sentence of its parts', () => {
+    const result = { summary: 'NAT gateway is $0.045 per hour', per_region: ['us-east-1', 'us-east-2'], checked: true, count: 3 }
+
+    expect(inWords(result, 200)).toBe(
+      'NAT gateway is $0.045 per hour; per region: us-east-1; us-east-2; checked: true; count: 3',
+    )
+    expect(inWords([{ fact: 'a' }, { fact: 'b' }], 200)).toBe('fact: a; fact: b')
+  })
+
+  test('says nothing for nothing, and stays within its length', () => {
+    for (const empty of [null, undefined, {}, [], { a: null, b: '' }]) {
+      expect(inWords(empty, 100)).toBe('')
+    }
+
+    expect(Array.from(inWords(Array.from({ length: 5000 }, () => ({ fact: 'x'.repeat(50) })), 300)).length).toBe(300)
+
+    const loop: Record<string, unknown> = { name: 'round' }
+
+    loop.self = loop
+    expect(inWords(loop, 100)).toMatch(/^round/)
   })
 })

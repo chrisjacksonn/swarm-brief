@@ -17,7 +17,7 @@ import type {
 } from '../types'
 
 import { isActive, isEnded } from './agents'
-import { clean, hash, resolvePath, shortPath, stable } from './text'
+import { clean, clip, hash, inWords, resolvePath, shortPath, stable } from './text'
 
 // Finished calls kept for each agent.
 const MAX_RECENT = 60
@@ -44,6 +44,9 @@ const FILE_VERBS: ReadonlyMap<string, string> = new Map([
 const EDITORS: ReadonlySet<string> = new Set(['Edit', 'Write', 'NotebookEdit'])
 // The tools whose call is itself a question to the person.
 const ASKERS: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode'])
+// The tool an agent hands its result in with when it was asked for data and
+// not for a text. Its turn then ends with an empty answer.
+const HAND_IN = 'StructuredOutput'
 // A value that is nothing but an id says nothing to a person, and an agent's
 // id must never be drawn. The same shape agents.ts takes for one.
 const ID_LIKE = /^(?:agent[-_ ]?)?[0-9a-f]{8,}$/i
@@ -185,8 +188,10 @@ function sayCall(tool: string, input: Record<string, unknown>, cwd: string | und
       return phrase(tool, clean(input.pattern, 60))
     case 'Agent':
       return phrase('agent:', clean(input.description, 60))
+    case HAND_IN:
+      return 'handed in its result'
     case 'WebFetch':
-      return phrase('reading', clean(input.url, 90).replace(/^https?:\/\/(?:www\.)?/, ''))
+      return phrase('reading', pageName(clean(input.url, 300)))
     case 'WebSearch':
       return quoted('searching', clean(input.query, 80))
     case 'SubagentHandback':
@@ -233,6 +238,19 @@ function sayQuestion(input: Record<string, unknown>): string {
   const more = questions.length - 1
 
   return more > 0 ? `${quoted('asks', words)} (+${more} more)` : quoted('asks', words)
+}
+
+/** A web address short enough for one row: `docs.aws.amazon.com/.../failover.html`, its site and its page. */
+function pageName(url: string): string {
+  const bare = url.replace(/^https?:\/\/(?:www\.)?/, '').replace(/[?#].*$/, '').replace(/\/$/, '')
+
+  if (bare.length <= 40) {
+    return bare
+  }
+
+  const parts = bare.split('/')
+
+  return clean(parts.length < 3 ? bare : `${parts[0]}/.../${clip(parts[parts.length - 1] ?? '', 24)}`, 60)
 }
 
 /** `lead rest`, or '' when there is no rest to lead to: half a phrase says nothing. */
@@ -358,6 +376,10 @@ export function noteCallStart(t: Tracker, agentId: string, note: CallNote, now: 
     agent.doing = { what: call.summary, at: now }
     agent.lastActivityAt = now
 
+    if (note.tool === HAND_IN) {
+      agent.handedIn = inWords(note.input, MAX_ANSWER)
+    }
+
     if (ASKERS.has(note.tool)) {
       openAsk(agent, note, now)
     }
@@ -453,6 +475,8 @@ export function noteTurnEnd(t: Tracker, agentId: string, end: TurnEndNote, now: 
 
   if (answer.trim() !== '') {
     agent.answer = answer
+  } else if (agent.handedIn !== undefined && agent.handedIn !== '') {
+    agent.answer = agent.handedIn
   }
 
   if (reason === undefined) {
@@ -861,6 +885,7 @@ function startTurn(t: Tracker, agent: Agent, now: number, from: AgentState = age
   delete agent.endReason
   delete agent.turnEndedAt
   delete agent.answer
+  delete agent.handedIn
   delete agent.doing
 
   if (agent.swarm < t.swarm) {

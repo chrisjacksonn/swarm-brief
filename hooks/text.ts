@@ -91,6 +91,48 @@ function unmarked(line: string): string {
     .replace(CODE, '$1$2$3')
 }
 
+/**
+ * Data as a person would read it: `$0.045 per hour; region: us-east-2`. The
+ * first text needs no label: it is nearly always the result itself. Never throws, and stops once it has `max` characters.
+ */
+export function inWords(value: unknown, max: number, depth = 0): string {
+  if (typeof value === 'string') {
+    return clean(value, max)
+  }
+
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+
+  if (typeof value !== 'object' || value === null || depth > 4) {
+    return ''
+  }
+
+  const isList = Array.isArray(value)
+  const parts: string[] = []
+  let length = 0
+
+  for (const [key, entry] of Object.entries(value)) {
+    const words = inWords(entry, max, depth + 1)
+
+    if (words === '') {
+      continue
+    }
+
+    const isLead = depth === 0 && parts.length === 0 && typeof entry === 'string'
+    const part = isList || isLead ? words : `${clean(key, 40).replace(/_/g, ' ')}: ${words}`
+
+    parts.push(part)
+    length += part.length + 2
+
+    if (length >= max) {
+      break
+    }
+  }
+
+  return clean(parts.join('; '), max)
+}
+
 /** An age to the minute, so a drawn brief changes once a minute at most: `<1m`, `3m`, `2h 5m`. */
 export function ago(ms: number): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000)

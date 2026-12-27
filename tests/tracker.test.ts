@@ -1175,6 +1175,26 @@ describe('skipTime', () => {
 })
 
 describe('noteTurnEnd', () => {
+  test('a result handed in as data is the answer of a turn that ends without a text', () => {
+    const t = spawned({ isWorkflow: true })
+
+    noteCallStart(t, 'a1', call('out', 'StructuredOutput', { price: '$0.045 per hour', region: 'us-east-2' }), T0 + SECOND)
+    noteCallEnd(t, 'a1', 'out', false, T0 + SECOND)
+    noteTurnEnd(t, 'a1', { answer: '', reason: 'answer' }, T0 + 2 * SECOND)
+
+    expect(agentOf(t).answer).toBe('$0.045 per hour; region: us-east-2')
+    expect(agentOf(t).recent[0]?.summary).toBe('handed in its result')
+  })
+
+  test('a text of its own comes before what it handed in', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', call('out', 'StructuredOutput', { price: '$1' }), T0 + SECOND)
+    noteTurnEnd(t, 'a1', { answer: 'It costs a dollar.', reason: 'answer' }, T0 + 2 * SECOND)
+
+    expect(agentOf(t).answer).toBe('It costs a dollar.')
+  })
+
   test('keeps the answer and the reason', () => {
     const t = spawned()
 
@@ -1568,6 +1588,11 @@ describe('describeCall', () => {
     expect(summary('WebFetch', { url: 'https://example.com/docs', prompt: 'What changed?' })).toBe(
       'reading example.com/docs',
     )
+    // The site and the page are what tells one address from another.
+    expect(summary('WebFetch', { url: 'https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/failover.html?x=1#top' })).toBe(
+      'reading docs.aws.amazon.com/.../failover.html',
+    )
+    expect(summary('WebSearch', { query: 'nat gateway price' })).toBe('searching "nat gateway price"')
     expect(summary('mcp__github__create_issue', { draft: true, title: 'Login fails on Safari' })).toBe(
       'mcp__github__create_issue Login fails on Safari',
     )

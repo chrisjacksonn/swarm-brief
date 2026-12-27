@@ -148,6 +148,8 @@ export type Agent = {
   asks: Ask[]
   /** The final text of its latest turn. Gone once it is seen at work again. */
   answer?: string
+  /** The result it handed in as data, in words. It is the answer of a turn that ends without a text. */
+  handedIn?: string
   /** Why its latest turn ended. Gone once it is seen at work again. */
   endReason?: 'answer' | 'aborted' | 'refusal' | 'error'
   /** Which swarm it belongs to (see Tracker.swarm). */
