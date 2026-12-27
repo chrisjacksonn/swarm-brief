@@ -261,39 +261,50 @@ describe('a line that does not fit', () => {
   }
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    test(`opens in full on a click and closes on the next, on ${surface}`, async ($, on) => {
+    test(`says a few words, opens in full on a click and closes on the next, on ${surface}`, async ($, on) => {
       stored(on, BUSY)
 
       const ui = await $.ui.mount({ ...PANE, surface })
-      const line = async (who: string) => ui.find({ type: 'Text', text: new RegExp(`^${who}: `) })
+      const line = async (who: string) => (await ui.find({ type: 'Text', text: new RegExp(`^${who}: `) }))?.text
+      const short = 'Work out when each write was confirmed\u2026'
 
-      expect((await line('gif'))?.text).toBe(`gif: ${LONG.slice(0, 60)}\u2026`)
-      expect((await line('gif'))?.props).toMatchObject({ maxLines: 2 })
+      expect(await line('gif')).toBe(`gif: ${short}`)
 
       await ui.press({ key: 'working:gif' })
-      expect((await line('gif'))?.text).toBe(`gif: ${FULL}`)
-      expect((await line('gif'))?.props.maxLines).toBeUndefined()
+      expect(await line('gif')).toBe(`gif: ${FULL}`)
       // Only the line that was clicked.
-      expect((await line('wide'))?.props).toMatchObject({ maxLines: 2 })
+      expect(await line('wide')).toBe(`wide: ${short}`)
 
       await ui.press({ key: 'working:gif' })
-      expect((await line('gif'))?.text).toBe(`gif: ${LONG.slice(0, 60)}\u2026`)
+      expect(await line('gif')).toBe(`gif: ${short}`)
       await ui.unmount()
     })
 
-    test(`only a line that is cut can be clicked, on ${surface}`, async ($, on) => {
+    test(`only a line with more to say can be clicked, on ${surface}`, async ($, on) => {
       stored(on, BUSY)
 
       const ui = await $.ui.mount({ ...PANE, surface })
       const keys = async () => (await ui.findAll({ type: 'Button' })).map(button => button.key)
 
-      // `wide` holds all its text, but not in two rows of this pane.
       expect(await keys()).toEqual(['working:gif', 'working:wide', 'caught-up'])
-      await ui.redraw({ ...PANE.props, bodyColumns: 120 })
-      expect(await keys()).toEqual(['working:gif', 'caught-up'])
+      // Too narrow for two rows, a short line can be opened as well.
+      await ui.redraw({ ...PANE.props, bodyColumns: 14 })
+      expect(await keys()).toEqual(['working:gif', 'working:wide', 'working:docs', 'since:docs', 'caught-up'])
       await ui.unmount()
     })
   }
+
+  test('a finding with an answer under it says so, and opens to both', async ($, on) => {
+    stored(on, { ...QUIET, since: [{ who: 'a', text: 'All quotes match.', full: 'All quotes match.\n- One.\n- Two.' }] })
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const texts = async () => (await ui.findAll({ type: 'Text' })).map(text => text.text)
+
+    expect(await texts()).toContain('a: All quotes match\u2026')
+    await ui.press({ key: 'since:a' })
+    expect(await texts()).toEqual(expect.arrayContaining(['a: All quotes match.', '- One.', '- Two.']))
+    await ui.unmount()
+  })
 
   test('an opened line shows the whole name and keeps the lines of the answer', async ($, on) => {
     const who = 'Get Aurora and RDS durabili\u2026'
@@ -346,7 +357,7 @@ describe('a line that does not fit', () => {
 
     const rows = await ui.findAll({ type: 'Text', text: /^api: / })
 
-    expect(rows.map(row => row.props.maxLines)).toEqual([2, undefined])
+    expect(rows.map(row => row.text)).toEqual(['api: Work out when each write was confirmed\u2026', `api: ${LONG} again`])
     await ui.unmount()
   })
 

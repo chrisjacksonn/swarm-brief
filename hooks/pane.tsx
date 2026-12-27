@@ -5,7 +5,7 @@ import type { ElementTable, RenderElement } from 'claude-code'
 import type { Brief, Line } from '../types'
 
 import { headed } from './brief'
-import { rowsOf } from './text'
+import { inShort, rowsOf } from './text'
 
 /** The elements the pane draws with: the table of every surface has these three. */
 export type PaneElements = Pick<ElementTable, 'Box' | 'Text' | 'Button'>
@@ -134,6 +134,15 @@ function section(
   ]
 }
 
+/** What a line says until it is opened: a few words, ending in an ellipsis when there is more. */
+function closedText(line: Line): string {
+  const short = inShort(line.text)
+
+  return short === line.text && line.full !== undefined
+    ? `${short.replace(/[\s.\u2026]+$/, '')}\u2026`
+    : short
+}
+
 /** One line: who in bold, then what is said. One that does not fit is a button that opens it. */
 function row({ Box, Text, Button }: PaneElements, view: PaneView, key: string, line: Line): RenderElement {
   const words = (who: string, text: string, maxLines?: number) => (
@@ -148,15 +157,16 @@ function row({ Box, Text, Button }: PaneElements, view: PaneView, key: string, l
     return words(line.who, line.text)
   }
 
+  const closed = closedText(line)
   // Three cells at the right are the scrollbar's, one at the left is the
   // button's own mark. One to spare: a line that may be cut can be opened.
   const isCut =
-    line.full !== undefined ||
+    closed !== line.text ||
     line.fullWho !== undefined ||
-    rowsOf(`${line.who}: ${line.text}`, view.columns - 5) > CLOSED_ROWS
+    rowsOf(`${line.who}: ${closed}`, view.columns - 5) > CLOSED_ROWS
 
   if (!isCut) {
-    return <Box paddingLeft={1}>{words(line.who, line.text, CLOSED_ROWS)}</Box>
+    return <Box paddingLeft={1}>{words(line.who, closed, CLOSED_ROWS)}</Box>
   }
 
   // A drawn text may not hold a line break, so each line of an answer is its own.
@@ -168,7 +178,7 @@ function row({ Box, Text, Button }: PaneElements, view: PaneView, key: string, l
       <Box flexDirection="column">
         {view.open.includes(key)
           ? [words(line.fullWho ?? line.who, first), ...rest.map(more => <Text>{more}</Text>)]
-          : words(line.who, line.text, CLOSED_ROWS)}
+          : words(line.who, closed, CLOSED_ROWS)}
       </Box>
     </Button>
   )

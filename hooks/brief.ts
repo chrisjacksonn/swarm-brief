@@ -3,7 +3,7 @@
 import type { Agent, Brief, Limits, Line, Memo, Problem, ProblemKind } from '../types'
 
 import { agentNames, finishedAt, openAsks, outcome } from './agents'
-import { ago, allLines, clean, firstLine, kilo, plural } from './text'
+import { ago, allLines, clean, clip, firstLine, kilo, plural } from './text'
 import { fingerprint } from './written'
 
 export type BriefInput = {
@@ -349,8 +349,16 @@ function sinceLines(
   const shown = entries.slice(0, max).map(entry => {
     const answer = finished.get(entry.ids[0] ?? '')?.answer
     const said = entry.finding ?? firstLine(answer, 100)
-    // Opened, an agent speaks for itself. A finding of several has no one answer to show.
-    const full = entry.ids.length === 1 ? allLines(answer, MAX_FULL) : ''
+    const answers = entry.ids.map(id => finished.get(id)?.answer)
+    // Opened, a finding stands on top and what the agents said comes under it.
+    const under =
+      entry.ids.length === 1
+        ? allLines(answer, MAX_FULL)
+        : entry.ids.map((id, i) => `- ${nameOf(names, id)}: ${firstLine(answers[i], 300) || 'finished'}`).join('\n')
+    const full =
+      entry.finding === undefined || under.length <= entry.finding.length
+        ? under
+        : clip(`${entry.finding}\n${under}`, MAX_FULL)
 
     return line(called(names, entry.ids, 1), said === '' ? 'finished' : said, full)
   })

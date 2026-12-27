@@ -507,11 +507,16 @@ function latestLine(agent: Agent, latest: string | null): string {
   return text === '' ? '' : `Latest: ${text}`
 }
 
-/** What an ended agent found: the written part's words, else the first line of its own answer. */
+/** What an ended agent found: the written part's few words, then the first line of its own answer. */
 function resultLine(agent: Agent, finding: string | null): string {
-  const text = clean(finding, LONG) || firstLine(agent.answer, LONG)
+  const short = clean(finding, LONG)
+  const own = firstLine(agent.answer, LONG)
 
-  return text === '' ? '' : `Result: ${text}`
+  if (short === '' || own === '') {
+    return short + own === '' ? '' : `Result: ${short}${own}`
+  }
+
+  return clip(`Result: ${short}${/[.!?\u2026]$/.test(short) ? '' : '.'} ${own}`, LINE)
 }
 
 /** What the checks say about this agent. A problem names its agents by id, and the ids stay out. */

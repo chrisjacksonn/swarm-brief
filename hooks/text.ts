@@ -108,6 +108,71 @@ export function allLines(text: unknown, max: number): string {
   return clip(lines.join('\n'), max)
 }
 
+// How long a line of the pane is until it is opened.
+const SHORT_WORDS = 8
+// One or two words over is left whole: an ellipsis would hide next to nothing.
+const SPARE_WORDS = 2
+const SHORT_CHARS = 60
+// How long ago or for how long, at the end of a line: `(2m)`, `(for 3m)`, `(1h 5m ago)`.
+const AGE = / \((?:for )?(?:<1m|\d[\dhm ]*)(?: ago)?\)$/
+// Words that leave a text hanging when it ends on them.
+const HANGING =
+  /^(?:an?|the|and|or|but|nor|of|to|in|on|at|by|for|from|with|as|into|than|that|which|when|where|while|since|if|so|is|are|was|were|be|its|their|this|these|not|no|&&|\|\|?|;)$/i
+
+/**
+ * A text in eight words at most, with an ellipsis when that left something
+ * out. It ends where a part of the sentence does when there is such a place
+ * late enough, and never on a word that leaves it hanging. An age at the end
+ * of the text is kept.
+ */
+export function inShort(text: string): string {
+  const age = AGE.exec(text)?.[0] ?? ''
+  const said = text.slice(0, text.length - age.length)
+  const words = said.split(' ')
+
+  if (words.length <= SHORT_WORDS + SPARE_WORDS && Array.from(said).length <= SHORT_CHARS) {
+    return text
+  }
+
+  let count = 0
+  let length = 0
+
+  for (const word of words.slice(0, SHORT_WORDS)) {
+    length += word.length + 1
+
+    if (length > SHORT_CHARS) {
+      break
+    }
+
+    count += 1
+  }
+
+  // A long path or address comes early: a piece of it says more than two words do.
+  if (count < 3) {
+    return `${clip(said, SHORT_CHARS)}${age}`
+  }
+
+  for (let end = count; end >= 5; end--) {
+    if (/[.,;:!?)]$/.test(words[end - 1] ?? '')) {
+      count = end
+      break
+    }
+  }
+
+  while (count > 3 && HANGING.test(words[count - 1] ?? '')) {
+    count -= 1
+  }
+
+  const kept = words
+    .slice(0, count)
+    .join(' ')
+    // A bracket that opens and never closes says nothing yet.
+    .replace(/^(.{12,}?) \([^)]*$/, '$1')
+    .replace(/[\s.,;:!?\u2026-]+$/, '')
+
+  return `${kept}\u2026${age}`
+}
+
 /**
  * How many rows a text takes in a column this wide, breaking at spaces. A
  * character outside the plain alphabets counts as two cells, so the answer is

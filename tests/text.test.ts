@@ -7,6 +7,7 @@ import {
   clip,
   firstLine,
   hash,
+  inShort,
   inWords,
   kilo,
   plural,
@@ -236,5 +237,44 @@ describe('rowsOf', () => {
     expect(rowsOf('\u4e2d'.repeat(6), 10)).toBe(2)
     expect(rowsOf('', 10)).toBe(1)
     expect(rowsOf('a b', 0)).toBe(2)
+  })
+})
+
+describe('inShort', () => {
+  test('eight words at most, ending where the sentence lets it', () => {
+    const cases: Record<string, string> = {
+      'Work out when each write was confirmed, lost or unknown in every run': 'Work out when each write was confirmed\u2026',
+      'Both pages were fetched successfully (HTTP 200). The quotes below are exact.': 'Both pages were fetched successfully (HTTP 200)\u2026',
+      'stalled, quiet for 6m with no tool running (a workflow agent: its end may go unreported)':
+        'stalled, quiet for 6m with no tool running\u2026',
+      'Run each mutation against the fast tests in the working tree': 'Run each mutation against the fast tests\u2026',
+      'Verbatim quotes gathered (async ElastiCache replication and what it means)': 'Verbatim quotes gathered\u2026',
+    }
+
+    for (const [text, short] of Object.entries(cases)) {
+      expect(inShort(text)).toBe(short)
+    }
+  })
+
+  test('a text that is short already is left alone', () => {
+    for (const text of ['', 'finished', 'looping, `npm test` failed 4 times in a row', 'All quotes match the live pages.', 'go test ./... (for 3m)']) {
+      expect(inShort(text)).toBe(text)
+    }
+  })
+
+  test('how long it has been is kept', () => {
+    expect(inShort('wants to run git push origin main --force-with-lease --tags now (9m)')).toBe(
+      'wants to run git push origin main --force-with-lease\u2026 (9m)',
+    )
+    expect(inShort('Time each test, and see what changed since the notes were written (1h 5m ago)')).toBe(
+      'Time each test, and see what changed\u2026 (1h 5m ago)',
+    )
+  })
+
+  test('a long path or address is cut, not dropped', () => {
+    const short = inShort(`cat ${'folder/'.repeat(20)}file.ts`)
+
+    expect(short).toMatch(/^cat folder\/folder/)
+    expect(Array.from(short).length).toBe(60)
   })
 })

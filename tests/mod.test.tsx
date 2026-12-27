@@ -758,7 +758,7 @@ describe('problem checks, live', () => {
 
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/fixer: looping, `npm test -- auth\.spec\.ts` failed 3 times in a row/)
+    expect(await drawn($)).toMatch(/fixer: looping, `npm test -- auth\.spec\.ts` failed 3 times\u2026/)
   })
 
   test('an agent whose first request is never answered is stalled after five minutes', async ($, on) => {

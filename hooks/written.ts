@@ -10,7 +10,6 @@ import { clean, hash } from './text'
 // The model counts characters loosely, so it is asked for a little less than is kept.
 const READ_ASKED = 140
 const READ_KEPT = 160
-const FINDING_ASKED = 110
 const FINDING_KEPT = 140
 const FINDINGS_KEPT = 20
 // A reply holds its object at the first `{` or soon after. The cap keeps a
@@ -329,8 +328,9 @@ or looks wrong. Otherwise it is on track. Judge that from "counts", "needs_you",
   found, its "text" is "unclear".
 - If an agent failed or stopped early, say so, and say why when the data does.
 - Spell agent names exactly as given. They go in "agents", not in "text".
-- Each "text" is at most ${FINDING_ASKED} characters and states the result itself, not the fact that
-  the agent finished.
+- Each "text" is a headline of 5 to 8 words. It states the result itself, with the number or the name
+  that matters most, not the fact that the agent finished. The reader can open it to see the full
+  result under it, so leave the details out. Shorten an earlier finding that is longer than that.
 - When "finished" is empty, "findings" is an empty list.
 
 Write plain text only: no Markdown, no line breaks, no agent ids.`

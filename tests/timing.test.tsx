@@ -267,7 +267,7 @@ describe('silence', () => {
 
     await w.clock.advance(10 * MINUTE)
 
-    expect(await drawn($)).toMatch(/wf-a: stopped early, after <1m of work \(not heard from for 15m/)
+    expect(await drawn($)).toMatch(/wf-a: stopped early, after <1m of work\u2026/)
     // It is the same silence all along.
     expect(w.notified).toHaveLength(1)
   })

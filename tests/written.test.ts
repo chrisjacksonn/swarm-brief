@@ -903,7 +903,7 @@ describe('buildRequest', () => {
     expect(rules()).toContain('{"read": string, "findings": [{"text": string, "agents": [string]}]}')
     expect(rules()).toContain('at most 140 characters')
     expect(rules()).toContain('"On track:" or "Off track:"')
-    expect(rules()).toContain('at most 110 characters')
+    expect(rules()).toContain('a headline of 5 to 8 words')
     expect(rules()).toContain('ONE entry')
     expect(rules()).toContain('no Markdown, no line breaks, no agent ids')
   })

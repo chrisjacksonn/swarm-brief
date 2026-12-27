@@ -432,7 +432,7 @@ describe('since you last looked', () => {
     const findings = [finding(['api', 'web'], 'Both found the auth token check\nis skipped.')]
 
     expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'api + web', text: 'Both found the auth token check is skipped.' },
+      expect.objectContaining({ who: 'api + web', text: 'Both found the auth token check is skipped.' }),
     ])
   })
 
@@ -482,7 +482,7 @@ describe('since you last looked', () => {
     const known = told(written([finding(['dep-scan'], 'Only lodash is behind.')]), [before])
 
     expect(build({ agents: [before], memo: known }).since).toEqual([
-      { who: 'dep-scan', text: 'Only lodash is behind.', full: 'Only lodash is outdated.' },
+      { who: 'dep-scan', text: 'Only lodash is behind.', full: 'Only lodash is behind.\nOnly lodash is outdated.' },
     ])
     expect(findingFor(before, known)).toBe('Only lodash is behind.')
 
@@ -587,11 +587,23 @@ describe('what an opened line says', () => {
     expect(build({ agents: [named('docs')] }).working[0]?.fullWho).toBeUndefined()
   })
 
-  test('a finding about several agents has no single answer to open', () => {
+  test('a finding stands above the answer it sums up', () => {
+    const agents = [finished('a', 1, { answer: '# Quotes\n- One is exact.\n- Two is exact.' }), finished('b', 2, { answer: 'OK' })]
+    const memo = written([finding(['a'], 'Both quotes are exact.'), finding(['b'], 'It works.')])
+
+    expect(full(build({ agents, memo }).since)).toEqual([
+      'Both quotes are exact.\nQuotes\n- One is exact.\n- Two is exact.',
+      undefined,
+    ])
+  })
+
+  test('a finding about several agents opens to what each of them said', () => {
     const agents = [finished('a', 1, { answer: 'One.\nTwo.' }), finished('b', 1, { answer: 'Three.\nFour.' })]
     const memo = written([finding(['a', 'b'], 'Both agree.')])
 
-    expect(build({ agents, memo }).since).toEqual([{ who: 'a + b', text: 'Both agree.' }])
+    expect(build({ agents, memo }).since).toEqual([
+      { who: 'a + b', text: 'Both agree.', full: 'Both agree.\n- a: One.\n- b: Three.' },
+    ])
   })
 
   test('an agent at work says its whole command, and an ask its whole question', () => {

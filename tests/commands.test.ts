@@ -845,12 +845,11 @@ describe('agentCard', () => {
       'api-docs (general-purpose): done 5m ago, after 15m of work',
       'Task: Scan the dependencies',
       'Last: npm outdated, 6m ago',
-      'Result: Two packages are a major version behind.',
+      'Result: Two packages are a major version behind. Everything is current except two packages.',
     ])
   })
 
   test('the finding wins over the raw answer, which is used when there is none', () => {
-    expect(card(done, { finding })).not.toContain('Result: Everything is current except two packages.')
     expect(card(done)[3]).toBe('Result: Everything is current except two packages.')
   })
 
