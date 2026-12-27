@@ -62,7 +62,7 @@ export function drawPane(
         <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
           {section(ui, needsTitle, brief.needs)}
           {section(ui, problemsTitle, brief.problems)}
-          {section(ui, workingTitle, brief.working, 1)}
+          {section(ui, workingTitle, brief.working)}
           {section(ui, sinceTitle, brief.since)}
         </Box>
       )}
@@ -85,18 +85,18 @@ export function drawPane(
 }
 
 /** One section: its header and a row per line. Nothing at all when it is empty. */
-function section(ui: PaneElements, title: RenderElement, lines: readonly Line[], rows = 2): RenderElement[] {
+function section(ui: PaneElements, title: RenderElement, lines: readonly Line[]): RenderElement[] {
   if (lines.length === 0) {
     return []
   }
 
-  return [title, ...lines.map(line => row(ui, line, rows))]
+  return [title, ...lines.map(line => row(ui, line))]
 }
 
-/** One line: who in bold, then what is said. A row or two at most, so a narrow pane stays short. */
-function row({ Text }: PaneElements, line: Line, rows: number): RenderElement {
+/** One line: who in bold, then what is said. Two rows at most, so a narrow pane stays short. */
+function row({ Text }: PaneElements, line: Line): RenderElement {
   return (
-    <Text maxLines={rows}>
+    <Text maxLines={2}>
       <Text weight="bold">{line.who}</Text>
       {`: ${line.text}`}
     </Text>

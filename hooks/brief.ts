@@ -394,7 +394,7 @@ function doingWords(agent: Agent, now: number): string {
   }
 
   const call = agent.running[agent.running.length - 1]
-  const what = clean(call?.summary ?? agent.doing?.what, 110)
+  const what = clean(call?.about ?? call?.summary ?? agent.doing?.what, 110)
   const at = call?.startedAt ?? agent.doing?.at
 
   if (what === '' || at === undefined) {

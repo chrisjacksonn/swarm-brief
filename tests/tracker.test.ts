@@ -1567,6 +1567,26 @@ describe('describeCall', () => {
     expect(cut.slice(0, 201)).toBe(`${whole.slice(0, 200)}#`)
   })
 
+  test('a command is told by its own description, and by itself without its long paths', () => {
+    const about = (input: Record<string, unknown>) => describeCall(call('c1', 'Bash', input), '/repo', T0).about
+    const command = 'cd /Users/me/go/pkg/mod/driver@v2.11.0 && sed -n 85,120p /Users/me/go/pkg/mod/driver@v2.11.0/doc.go'
+
+    expect(about({ command, description: 'Read how the driver retries writes' })).toBe('Read how the driver retries writes')
+    expect(about({ command })).toBe('sed -n 85,120p doc.go')
+    expect(about({ command: 'cat ~/work/notes/plan.md | grep "a/b/c/d" src/lib/x.ts' })).toBe('cat plan.md | grep "a/b/c/d" src/lib/x.ts')
+    // Nothing to add: the summary says it all.
+    expect(about({ command: 'npm test' })).toBeUndefined()
+  })
+
+  test('evidence keeps the command itself, whatever the description says', () => {
+    const t = spawned()
+
+    noteCallStart(t, 'a1', call('c1', 'Bash', { command: 'npm test', description: 'Check that all is well' }), T0 + SECOND)
+
+    expect(agentOf(t).running[0]?.summary).toBe('npm test')
+    expect(agentOf(t).doing?.what).toBe('Check that all is well')
+  })
+
   test('the Bash summary leaves out the change of folder it opens with', () => {
     expect(summary('Bash', { command: 'cd /Users/me/go/pkg/mod/driver@v2.11.0 && sed -n 1,9p doc.go' })).toBe('sed -n 1,9p doc.go')
     expect(summary('Bash', { command: 'cd "/a b/c"; npm test' })).toBe('npm test')

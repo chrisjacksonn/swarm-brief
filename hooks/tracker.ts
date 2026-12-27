@@ -124,7 +124,12 @@ export function describeCall(note: CallNote, cwd: string | undefined, now: numbe
     summary: summarize(tool, input, folder),
     startedAt: now,
   }
+  const about = tool === 'Bash' ? aboutCommand(input) : ''
   const path = EDITORS.has(tool) ? filePath(tool, input) : undefined
+
+  if (about !== '' && about !== call.summary) {
+    call.about = about
+  }
 
   if (path !== undefined) {
     call.edits = resolvePath(path, folder)
@@ -171,6 +176,25 @@ function summarize(tool: string, input: Record<string, unknown>, cwd: string | u
 
   // A call that names nothing readable is still a call of its tool.
   return clean(said === '' ? toolName(tool) : said, 100)
+}
+
+// A path of three folders or more, from the root or the home folder.
+const LONG_PATH = /(?:~|(?<![\w.~/]))(?:\/[\w@.+-]+){3,}/g
+
+/**
+ * What a shell command is for: the description the agent wrote beside it,
+ * else the command with its long paths cut to their last part.
+ */
+function aboutCommand(input: Record<string, unknown>): string {
+  const said = clean(input.description, 100)
+
+  if (said !== '') {
+    return said
+  }
+
+  const command = clean(withoutCd(input.command), 400)
+
+  return clean(command.replace(LONG_PATH, path => path.slice(path.lastIndexOf('/') + 1)), 100)
 }
 
 /** What a call does in a few words, or '' when its input does not say. */
@@ -380,7 +404,7 @@ export function noteCallStart(t: Tracker, agentId: string, note: CallNote, now: 
     const call = describeCall(note, agent.cwd, now)
 
     agent.running.push(call)
-    agent.doing = { what: call.summary, at: now }
+    agent.doing = { what: call.about ?? call.summary, at: now }
     agent.lastActivityAt = now
 
     if (note.tool === HAND_IN) {

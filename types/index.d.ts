@@ -65,6 +65,8 @@ export type Call = {
   sig: string
   /** A short, readable form for evidence lines: `npm test auth.spec`, `edit src/a.ts`. */
   summary: string
+  /** What it is for in plain words, where that says more than `summary`. Never used as evidence. */
+  about?: string
   startedAt: number
   /** Absent while the call is still running. */
   endedAt?: number
