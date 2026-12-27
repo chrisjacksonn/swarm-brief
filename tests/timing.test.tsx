@@ -43,8 +43,8 @@ describe('the machine sleeps', () => {
     w.jump(60 * MINUTE)
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/3 agents: 0 done, 3 working, 0 need you/)
-    expect(await drawn($)).not.toMatch(/LOOKS WRONG/)
+    expect(await drawn($)).toMatch(/3 agents:?\s0 done, 3 working/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
 
     await w.clock.advance(4 * MINUTE)
 
@@ -53,7 +53,7 @@ describe('the machine sleeps', () => {
     // Awake, and silent for longer than the limit all the same.
     await w.clock.advance(2 * MINUTE)
 
-    expect(await drawn($)).toMatch(/api-docs: stalled, quiet for \d+m with no tool running/)
+    expect(await drawn($)).toMatch(/api-docs:?\sstalled, quiet for \d+m with no tool running/)
     expect(w.notified).toHaveLength(1)
   })
 
@@ -106,7 +106,7 @@ describe('the list is on its way', () => {
     await w.clock.advance(MINUTE)
 
     expect(w.notified.map(one => one.text)).toEqual(['a: failed, API error'])
-    expect(await drawn($)).toMatch(/2 agents: 0 done, 2 working, 0 need you/)
+    expect(await drawn($)).toMatch(/2 agents:?\s0 done, 2 working/)
   })
 })
 
@@ -132,12 +132,13 @@ describe('between two looks', () => {
     await pressCaughtUp($)
     await w.clock.advance(MINUTE)
 
-    expect(await drawn($)).toMatch(/mate-a: The parser is ported\./)
+    expect(await drawn($)).toMatch(/mate-a:?\sThe parser is ported\./)
+    expect(await drawn($)).toMatch(/1 part, 1 new/)
 
-    // Pressed again now that it was: gone.
+    // Pressed again now that it was: no longer new.
     await pressCaughtUp($)
 
-    expect(await drawn($)).not.toMatch(/The parser is ported/)
+    expect(await drawn($)).toMatch(/SETTLED {2}1 part$/m)
   })
 
   test("Caught up does not swallow the failure of a workflow's agent", async ($, on) => {
@@ -263,21 +264,21 @@ describe('silence', () => {
     await bash($, 'wf-a', 'ls')
     await w.clock.advance(7 * MINUTE)
 
-    expect(await drawn($)).toMatch(/wf-a: stalled, quiet for \d+m/)
+    expect(await drawn($)).toMatch(/wf-a:?\sstalled, quiet for \d+m/)
 
     await w.clock.advance(10 * MINUTE)
 
-    expect(await drawn($)).toMatch(/wf-a: stopped early, after <1m of work\u2026/)
+    expect(await drawn($)).toMatch(/wf-a:?\sstopped early, after <1m of work\u2026/)
     // It is the same silence all along.
     expect(w.notified).toHaveLength(1)
   })
 })
 
 describe('/swarm-brief as text', () => {
-  test('says how old the read is, as the pane does', async ($, on) => {
+  test('says what the pane does, and drops a summary that is out of date', async ($, on) => {
     const w = world(on, { pane: 'drawn' })
 
-    w.reply = JSON.stringify({ read: 'On track: one is done, one works.', findings: [] })
+    w.reply = JSON.stringify({ findings: [], summary: 'One is done, one works.' })
     await start($)
     await spawn($, w, 'a')
     await spawn($, w, 'b')
@@ -285,19 +286,20 @@ describe('/swarm-brief as text', () => {
     change(w, 'a', { status: 'completed' })
     await w.clock.advance(10 * SECOND)
     w.pane = 'closed'
-    // A start alone is worth no call, but the read did not count it in.
+    // A start alone is worth no call, but the summary did not count it in.
     await spawn($, w, 'c')
     await w.clock.advance(4 * MINUTE)
     w.isNarrow = true
 
-    expect(await drawn($)).toMatch(/On track: one is done, one works\. \(written 4m ago\)/)
-    expect(await swarm($)).toMatch(/On track: one is done, one works\. \(written 4m ago\)/)
+    expect(await drawn($)).toMatch(/Summary: Going fine so far/)
+    expect(await swarm($)).toMatch(/Summary: Going fine so far/)
+    expect(await swarm($)).not.toMatch(/One is done/)
   })
 
   test('never says "on track" under something that looks wrong', async ($, on) => {
     const w = world(on, { pane: 'drawn' })
 
-    w.reply = JSON.stringify({ read: 'On track: none look wrong.', findings: [] })
+    w.reply = JSON.stringify({ findings: [], summary: 'None look wrong.' })
     w.failing = ['npm test']
     await start($)
     await spawn($, w, 'a')
@@ -314,7 +316,7 @@ describe('/swarm-brief as text', () => {
     await w.clock.advance(10 * SECOND)
 
     expect(w.prompts).toHaveLength(1)
-    expect(await drawn($)).toMatch(/Off track: 1 thing looks wrong\./)
-    expect(await drawn($)).not.toMatch(/On track/)
+    expect(await drawn($)).toMatch(/Still going, but b needs a look\./)
+    expect(await drawn($)).not.toMatch(/None look wrong/)
   })
 })

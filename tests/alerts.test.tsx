@@ -126,7 +126,7 @@ describe('the row above the prompt', () => {
     await w.clock.advance(3 * MINUTE)
     expect(await band($)).toEqual([])
     // It still needs the person, and the pane still says so.
-    expect(await drawn($)).toMatch(/NEEDS YOU/)
+    expect(await drawn($)).toMatch(/NEEDS A LOOK/)
   })
 
   test('a problem is shown for a while and goes once it was opened', async ($, on) => {

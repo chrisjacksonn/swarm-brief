@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import type { Brief } from '../types'
+import type { Brief, Part, Step } from '../types'
 
 import { drawPane, toggled } from '../hooks/pane'
 
@@ -26,56 +26,52 @@ const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 
 const EMPTY_TEXT = 'No subagents yet. The brief fills in when agents start.'
 
-// Every part present, and every "+N more" above zero.
-const SAMPLE: Brief = {
-  hasAgents: true,
-  counts: '24 agents: 15 done, 7 working, 2 need you',
-  needs: [
-    { who: 'dep-scan', text: 'wants to run git push (2m)' },
-    { who: 'migrator', text: 'asks "Drop the old table?" (<1m)' },
-  ],
-  moreNeeds: 3,
-  problems: [
-    { who: 'api-tests', text: 'stalled, quiet for 7m with no tool running' },
-    { who: 'lint-fix + formatter', text: 'clashing, both edited src/app.ts' },
-  ],
-  moreProblems: 1,
-  sinceTitle: 'Since you last looked (8m ago)',
-  since: [
-    { who: 'auth-audit + session-audit', text: 'Both found the token check is skipped.' },
-    { who: 'docs', text: 'Rewrote the install guide.' },
-  ],
-  moreSince: 4,
-  working: [],
-  moreWorking: 0,
-  read: 'Off track: two agents wait on you and one has stalled.',
-  stale: 'Written part is 3m old (last call failed: overloaded 529)',
-  footer: 'brief: 3 calls, 4.1k in / 950 out tokens',
+const step = (id: string, who: string, text: string, hasMore = false): Step => ({ id, mark: 'done', who, text, hasMore })
+
+/** A part with these agents, or with one that has nothing more to say. */
+function part(name: string, text: string, steps: Step[] = [step(`id-${name}`, name, text)], over: Partial<Part> = {}): Part {
+  return { key: name, mark: 'done', name, text, isNew: false, steps, ...over }
 }
 
-// The counts and one finished agent, and nothing else.
-const QUIET: Brief = {
+const EMPTY: Brief = {
   hasAgents: true,
-  counts: '3 agents: 1 done, 2 working, 0 need you',
-  needs: [],
-  moreNeeds: 0,
-  problems: [],
-  moreProblems: 0,
-  sinceTitle: 'Since you last looked (2m ago)',
-  since: [{ who: 'docs', text: 'Rewrote the install guide.' }],
-  moreSince: 0,
-  working: [],
-  moreWorking: 0,
-  read: null,
+  isOver: false,
+  title: '3 agents',
+  counts: '1 done, 2 working',
+  strip: { done: 1, needs: 0, wrong: 0, working: 2 },
+  healthy: '',
+  summary: 'Going fine so far. Nothing needs you or looks wrong.',
+  look: [],
+  progress: [],
+  settled: [],
   stale: null,
   footer: null,
+}
+
+// Every section present, more than fits in the last one.
+const SAMPLE: Brief = {
+  ...EMPTY,
+  title: '24 agents on 10 parts',
+  counts: '15 done, 7 working, 2 need you',
+  summary: 'Nearly there, but docdb still fails.',
+  look: [
+    part('docdb', 'wants to run git push (2m)', [
+      step('d1', 'build', 'finished'),
+      step('d2', 'attack 1', 'wants to run git push (2m)', true),
+    ]),
+  ],
+  progress: [part('memorydb', 'reading the tests (attack 1, 4m)')],
+  healthy: '1 working fine  longest: memorydb, 4m',
+  settled: ['mysql', 'checker', 'aurora', 'eventlog', 'intake', 'soak'].map((name, i) => part(name, 'fine', undefined, { isNew: i < 2 })),
+  stale: 'Written part is 3m old (last call failed: overloaded 529)',
+  footer: 'brief: 3 calls, 4.1k in / 950 out tokens',
 }
 
 /** Stands for the engine's store: the brief the mod reads while it draws. */
 function stored(on: On, brief: Brief, open?: string[]): void {
   on('state.get', (_, e, next) => {
     if (e.plugin === 'swarm-brief' && e.key === 'brief') {
-      return { value: { value: { shape: 'brief-2', value: brief }, version: 1 } }
+      return { value: { value: { shape: 'brief-3', value: brief }, version: 1 } }
     }
 
     return e.plugin === 'swarm-brief' && e.key === 'open' && open !== undefined
@@ -84,52 +80,18 @@ function stored(on: On, brief: Brief, open?: string[]): void {
   })
 }
 
-for (const surface of SURFACES) {
-  // The other two draw a button's label alone, so there a line is never cut.
-  const canOpen = surface === 'terminal' || surface === 'desktop'
+type Ui = Awaited<ReturnType<Parameters<Parameters<typeof test>[1]>[0]['ui']['mount']>>
 
+const textsOf = async (ui: Ui) => (await ui.findAll({ type: 'Text' })).map(text => text.text)
+const keysOf = async (ui: Ui) => (await ui.findAll({ type: 'Button' })).map(button => button.key)
+
+for (const surface of SURFACES) {
   describe(`the pane on ${surface}`, () => {
     test('says so when there are no subagents yet, and offers no button', async $ => {
       const ui = await $.ui.mount({ ...PANE, surface })
-      const texts = await ui.findAll({ type: 'Text' })
 
-      expect(texts.map(text => text.text)).toEqual([EMPTY_TEXT])
-      expect(texts[0]?.props).toMatchObject({ dimColor: true })
-      expect(await ui.find({ type: 'Button' })).toBeUndefined()
-      await ui.unmount()
-    })
-
-    test('draws the same empty state when it is handed no brief at all', async ($, on) => {
-      // The mod leaves a pane that is not its own to the engine, which this hook stands for.
-      on('ui.render', ($, e) => drawPane($.ui.resolve(e), null, () => undefined, {
-          surface,
-          columns: 40,
-          open: [],
-          onToggle: () => undefined,
-        }),
-      )
-
-      const ui = await $.ui.mount({ ...PANE, requestId: 'another-pane', surface })
-
-      expect((await ui.findAll({ type: 'Text' })).map(text => text.text)).toEqual([EMPTY_TEXT])
-      expect(await ui.find({ type: 'Button' })).toBeUndefined()
-      await ui.unmount()
-    })
-
-    test('shows the counts, who needs you and the Caught up button', async ($, on) => {
-      stored(on, SAMPLE)
-
-      const ui = await $.ui.mount({ ...PANE, surface })
-      const counts = await ui.find({ type: 'Text', text: /^24 agents/ })
-      const need = await ui.find({ type: 'Text', text: /^dep-scan: / })
-      const button = await ui.find({ type: 'Button', key: 'caught-up' })
-
-      expect(counts?.text).toBe('24 agents: 15 done, 7 working, 2 need you')
-      expect(counts?.props).toMatchObject({ weight: 'bold' })
-      expect(need?.text).toBe('dep-scan: wants to run git push (2m)')
-      expect(need?.props.maxLines).toBe(canOpen ? 2 : undefined)
-      expect(button?.key).toBe('caught-up')
-      expect(button?.text).toBe('Caught up')
+      expect(await textsOf(ui)).toEqual([EMPTY_TEXT])
+      expect(await keysOf(ui)).toEqual([])
       await ui.unmount()
     })
 
@@ -137,239 +99,240 @@ for (const surface of SURFACES) {
       stored(on, SAMPLE)
 
       const ui = await $.ui.mount({ ...PANE, surface })
-      const texts = await ui.findAll({ type: 'Text' })
+      const drawn = (await textsOf(ui)).join('\n')
+      const order = [
+        '24 agents on 10 parts',
+        '15 done, 7 working, 2 need you',
+        'Summary:',
+        'NEEDS A LOOK',
+        '1 working fine  longest: memorydb, 4m',
+        'SETTLED',
+        'Written part is 3m old',
+        'brief: 3 calls',
+      ].map(words => drawn.indexOf(words))
 
-      // A line is one Text with the name as a bold Text inside it, so each name shows twice.
-      expect(texts.map(text => text.text)).toEqual([
-        '24 agents: 15 done, 7 working, 2 need you',
-        'NEEDS YOU +3 more',
-        'dep-scan: wants to run git push (2m)',
-        'dep-scan',
-        'migrator: asks "Drop the old table?" (<1m)',
-        'migrator',
-        'LOOKS WRONG +1 more',
-        'api-tests: stalled, quiet for 7m with no tool running',
-        'api-tests',
-        'lint-fix + formatter: clashing, both edited src/app.ts',
-        'lint-fix + formatter',
-        'SINCE YOU LAST LOOKED (8M AGO) +4 more',
-        'auth-audit + session-audit: Both found the token check is skipped.',
-        'auth-audit + session-audit',
-        'docs: Rewrote the install guide.',
-        'docs',
-        'Off track: two agents wait on you and one has stalled.',
-        'Written part is 3m old (last call failed: overloaded 529)',
-        'brief: 3 calls, 4.1k in / 950 out tokens',
-      ])
+      expect(order).not.toContain(-1)
+      expect(order).toEqual([...order].sort((a, b) => a - b))
+      expect(drawn).toContain('6 parts, 2 new')
+      expect(drawn).not.toContain('reading the tests')
+      expect(await keysOf(ui)).toEqual(expect.arrayContaining(['part:docdb', 'all:settled', 'caught-up']))
       await ui.unmount()
     })
 
-    test('marks each part the way it should read', async ($, on) => {
+    test('leaves out what there is nothing of', async ($, on) => {
+      stored(on, EMPTY)
+
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const drawn = await textsOf(ui)
+
+      expect(drawn).toContain('Summary: Going fine so far. Nothing needs you or looks wrong.')
+      expect(drawn.join(' ')).not.toMatch(/NEEDS A LOOK|IN PROGRESS|SETTLED|tokens/)
+      expect(await keysOf(ui)).toEqual(['caught-up'])
+      await ui.unmount()
+    })
+
+    test('a part opens to the agents that worked on it, and closes again', async ($, on) => {
       stored(on, SAMPLE)
 
       const ui = await $.ui.mount({ ...PANE, surface })
-      // A surface may be handed more than the pane set (an older spelling of bold,
-      // for one), so each check is on the props the pane chose.
-      const propsOf = async (text: string | RegExp) =>
-        (await ui.find({ type: 'Text', text }))?.props ?? { missing: text }
-      const read = await propsOf('Off track')
-      // The boxes that hold one line each are not parts of the layout.
-      const boxes = (await ui.findAll({ type: 'Box' })).filter(box => !/^[a-z+ -]+: /.test(box.text))
+      const isOpen = async () => (await keysOf(ui)).includes('step:d2')
 
-      expect(await propsOf('NEEDS YOU')).toMatchObject({ weight: 'bold', color: 'warning' })
-      expect(await propsOf('LOOKS WRONG')).toMatchObject({ weight: 'bold', color: 'error' })
-      expect(await propsOf('SINCE YOU LAST LOOKED')).toMatchObject({ weight: 'bold', color: 'success' })
-      expect(await propsOf(/^api-tests$/)).toMatchObject({ weight: 'bold' })
-      expect((await propsOf(/^api-tests: /) as { maxLines?: number }).maxLines).toBe(canOpen ? 2 : undefined)
-      expect(await propsOf('Written part is')).toMatchObject({ dimColor: true, color: 'warning' })
-      // Small text at the bottom: dim, and a size step down where a surface has sizes.
-      expect(await propsOf('brief: 3 calls')).toMatchObject({ dimColor: true, size: 'footnote' })
-      // The read is plain text: not dim, not bold, no color of its own.
-      expect(read).toEqual({})
-      expect(boxes).toHaveLength(3)
-      expect(boxes[0]?.props).toMatchObject({ flexDirection: 'column' })
-      // The sections scroll. The counts above them and the last row stay in place.
-      // (An app scrolls the whole pane by itself, so there the prop is left out.)
-      expect(boxes[1]?.props.overflowY).toBe(surface === 'terminal' ? 'scroll' : undefined)
-      expect(boxes[2]?.props).toMatchObject({ flexDirection: 'row' })
+      expect(await isOpen()).toBe(false)
+      await ui.press({ key: 'part:docdb' })
+      expect(await isOpen()).toBe(true)
+      await ui.press({ key: 'part:docdb' })
+      expect(await isOpen()).toBe(false)
       await ui.unmount()
     })
 
-    test('leaves out the headers of sections with nothing in them', async ($, on) => {
-      stored(on, QUIET)
+    test('many settled parts are one block until it is clicked, a few have a row each', async ($, on) => {
+      stored(on, { ...SAMPLE, settled: SAMPLE.settled.map(one => ({ ...one, steps: [step(one.name, one.name, 'fine', true)] })) })
 
       const ui = await $.ui.mount({ ...PANE, surface })
 
-      expect(await ui.find({ type: 'Text', text: 'NEEDS YOU' })).toBeUndefined()
-      expect(await ui.find({ type: 'Text', text: 'LOOKS WRONG' })).toBeUndefined()
-      // No read, stale note, footer or "+N more" either: only what the brief holds.
-      expect((await ui.findAll({ type: 'Text' })).map(text => text.text)).toEqual([
-        '3 agents: 1 done, 2 working, 0 need you',
-        'SINCE YOU LAST LOOKED (2M AGO)',
-        'docs: Rewrote the install guide.',
-        'docs',
-      ])
-      expect(await ui.find({ type: 'Button', key: 'caught-up' })).toBeDefined()
+      expect(await keysOf(ui)).not.toContain('part:soak')
+      await ui.press({ key: 'all:settled' })
+      expect(await keysOf(ui)).toEqual(expect.arrayContaining(['part:mysql', 'part:soak', 'all:settled']))
+      await ui.press({ key: 'all:settled' })
+      expect(await keysOf(ui)).not.toContain('part:soak')
       await ui.unmount()
     })
 
-    test('a brief with every section full and overflowing is fifteen rows, sixteen after a failed call', async ($, on) => {
-      const line = (who: string) => ({ who, text: 'something short' })
-      const FULL: Brief = {
-        ...SAMPLE,
-        needs: [line('a'), line('b'), line('c')],
-        problems: [line('d'), line('e'), line('f')],
-        since: [line('g'), line('h'), line('i')],
-        stale: null,
-      }
+    test('what is fine is one line until it is clicked, then a row each saying what it is doing', async ($, on) => {
+      const many = Array.from({ length: 17 }, (_, i) => part(`area${i}`, `writing tests (build, ${40 - i}m)`))
 
-      let shown = FULL
+      stored(on, { ...EMPTY, progress: many, healthy: '17 working fine  longest: area0, 40m' })
 
-      on('state.get', () => ({ value: { value: { shape: 'brief-2', value: shown }, version: 1 } }))
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const seen = async () => ((await textsOf(ui)).join('\n').match(/build, \d+m/g) ?? []).length
 
-      const rows = async () => {
-        const ui = await $.ui.mount({ ...PANE, surface })
-        // A line is one Text with the name as a Text inside it: the inner ones are not rows.
-        const texts = (await ui.findAll({ type: 'Text' })).filter(text => !/^[a-i]$/.test(text.text))
+      expect(await seen()).toBe(0)
+      await ui.press({ key: 'all:progress' })
+      expect(await seen()).toBe(17)
+      await ui.press({ key: 'all:progress' })
+      expect(await seen()).toBe(0)
+      await ui.unmount()
+    })
 
-        await ui.unmount()
+    test('when the swarm is over it says what is left', async ($, on) => {
+      stored(on, { ...SAMPLE, isOver: true, title: 'Swarm finished in 14m', progress: [], healthy: '' })
 
-        return texts.length
-      }
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const drawn = await textsOf(ui)
 
-      // The counts, three headers, nine lines, the read: fourteen. The last row holds the
-      // footer beside the button, which makes fifteen.
-      expect(await rows()).toBe(15)
-
-      shown = { ...FULL, stale: 'Written part is 3m old (last call failed: overloaded 529)' }
-
-      expect(await rows()).toBe(16)
+      expect(drawn).toEqual(expect.arrayContaining(['Swarm finished in 14m', 'LEFT FOR YOU']))
+      expect(drawn).not.toContain('NEEDS A LOOK')
+      await ui.unmount()
     })
   })
 }
 
-describe('a line that does not fit', () => {
-  const LONG = 'Work out when each write was confirmed, lost or left unknown, and say so in the notes'
-  const FULL = `${LONG}. Then check it against the log.`
-  const BUSY: Brief = {
-    ...QUIET,
-    working: [
-      { who: 'gif', text: `${LONG.slice(0, 60)}\u2026`, full: FULL },
-      { who: 'wide', text: LONG },
-      { who: 'docs', text: 'Read the guide' },
-    ],
+test('draws the empty state when it is handed no brief at all', async ($, on) => {
+  on('ui.render', { component: 'Pane', requestId: 'bare' }, ($$, e) =>
+    drawPane($$.ui.resolve(e), null, () => undefined, {
+      surface: e.surface,
+      columns: 40,
+      open: [],
+      onToggle: () => undefined,
+      detail: () => '',
+    }),
+  )
+
+  const ui = await $.ui.mount({ ...PANE, requestId: 'bare', surface: 'terminal' })
+
+  expect(await textsOf(ui)).toEqual([EMPTY_TEXT])
+  await ui.unmount()
+})
+
+describe('an opened row', () => {
+  /** Draws a brief with rows of this mod's making, and answers what an opened agent says. */
+  function drawing(on: On, brief: Brief, detail: (id: string) => string, open: string[]) {
+    on('ui.render', { component: 'Pane', requestId: 'own' }, ($$, e) =>
+      drawPane($$.ui.resolve(e), brief, () => undefined, {
+        surface: e.surface,
+        columns: e.props.bodyColumns,
+        open,
+        onToggle: () => undefined,
+        detail,
+      }),
+    )
   }
 
-  for (const surface of ['terminal', 'desktop'] as const) {
-    test(`says a few words, opens in full on a click and closes on the next, on ${surface}`, async ($, on) => {
-      stored(on, BUSY)
+  const LONG = 'All quotes match.\n- One.\n- Two.'
 
-      const ui = await $.ui.mount({ ...PANE, surface })
-      const line = async (who: string) => (await ui.find({ type: 'Text', text: new RegExp(`^${who}: `) }))?.text
-      const short = 'Work out when each write was confirmed\u2026'
-
-      expect(await line('gif')).toBe(`gif: ${short}`)
-
-      await ui.press({ key: 'working:gif' })
-      expect(await line('gif')).toBe(`gif: ${FULL}`)
-      // Only the line that was clicked.
-      expect(await line('wide')).toBe(`wide: ${short}`)
-
-      await ui.press({ key: 'working:gif' })
-      expect(await line('gif')).toBe(`gif: ${short}`)
-      await ui.unmount()
+  test('one agent opens straight to all it said, each line on its own, with the whole name', async ($, on) => {
+    const one = part('durabili\u2026', 'All quotes match\u2026', [step('a', 'x', 'All quotes match\u2026', true)], {
+      key: 'durability',
+      fullName: 'durability quotes',
     })
 
-    test(`only a line with more to say can be clicked, on ${surface}`, async ($, on) => {
-      stored(on, BUSY)
+    drawing(on, { ...EMPTY, settled: [one] }, () => LONG, ['part:durability'])
 
-      const ui = await $.ui.mount({ ...PANE, surface })
-      const keys = async () => (await ui.findAll({ type: 'Button' })).map(button => button.key)
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
+    const drawn = await textsOf(ui)
 
-      expect(await keys()).toEqual(['working:gif', 'working:wide', 'caught-up'])
-      // Too narrow for two rows, a short line can be opened as well.
-      await ui.redraw({ ...PANE.props, bodyColumns: 14 })
-      expect(await keys()).toEqual(['working:gif', 'working:wide', 'working:docs', 'since:docs', 'caught-up'])
-      await ui.unmount()
-    })
-  }
-
-  test('a finding with an answer under it says so, and opens to both', async ($, on) => {
-    stored(on, { ...QUIET, since: [{ who: 'a', text: 'All quotes match.', full: 'All quotes match.\n- One.\n- Two.' }] })
-
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const texts = async () => (await ui.findAll({ type: 'Text' })).map(text => text.text)
-
-    expect(await texts()).toContain('a: All quotes match\u2026')
-    await ui.press({ key: 'since:a' })
-    expect(await texts()).toEqual(expect.arrayContaining(['a: All quotes match.', '- One.', '- Two.']))
+    expect(drawn).toEqual(expect.arrayContaining(['durability quotes', 'All quotes match.', '- One.', '- Two.']))
+    expect(drawn).not.toContain('All quotes match\u2026')
     await ui.unmount()
   })
 
-  test('an opened line shows the whole name and keeps the lines of the answer', async ($, on) => {
-    const who = 'Get Aurora and RDS durabili\u2026'
-    const fullWho = 'Get Aurora and RDS durability quotes'
+  test('an agent of a part opens under its own step', async ($, on) => {
+    drawing(on, SAMPLE, id => (id === 'd2' ? LONG : ''), ['part:docdb', 'step:d2'])
 
-    // The text fits: here it is only the name that was cut.
-    stored(on, { ...QUIET, since: [{ who, fullWho, text: 'Done.' }, { who: 'b', text: 'One.', full: 'One.\n- Two.\nThree.' }] })
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
 
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const texts = async () => (await ui.findAll({ type: 'Text' })).map(text => text.text)
+    expect(await textsOf(ui)).toEqual(expect.arrayContaining(['build', 'attack 1', 'All quotes match.', '- Two.']))
+    await ui.unmount()
+  })
 
-    expect(await texts()).toContain(`${who}: Done.`)
-    await ui.press({ key: `since:${who}` })
-    await ui.press({ key: 'since:b' })
-    expect(await texts()).toContain(`${fullWho}: Done.`)
-    expect(await texts()).toEqual(expect.arrayContaining(['b: One.', '- Two.', 'Three.']))
+  test('one nothing is known of any more stays as it was', async ($, on) => {
+    drawing(on, { ...EMPTY, settled: [part('alpha', 'fine\u2026', [step('a', 'alpha', 'fine\u2026', true)])] }, () => '', ['part:alpha'])
+
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
+
+    expect(await textsOf(ui)).toContain('fine\u2026')
+    await ui.unmount()
+  })
+
+  test('only a row with more to say can be clicked, or one too long for its two rows', async ($, on) => {
+    drawing(
+      on,
+      { ...EMPTY, settled: [part('alpha', 'fine'), part('bravo', 'fine', [step('b', 'bravo', 'fine', true)]), part('charlie', 'word '.repeat(30).trim())] },
+      () => '',
+      [],
+    )
+
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
+
+    expect(await keysOf(ui)).toEqual(['part:bravo', 'part:charlie', 'caught-up'])
     await ui.unmount()
   })
 
   test('the largest pane there can be is still drawn', async ($, on) => {
+    const words = 'word '.repeat(14).trim()
     const many = (id: string) =>
-      Array.from({ length: 40 }, (_, i) => ({
-        who: `${id}-${i}`,
-        fullWho: `${id}-${i} ${'x'.repeat(190)}`,
-        text: 'word '.repeat(46).trim(),
-        full: 'a line of the answer\n'.repeat(190).trim(),
-      }))
+      Array.from({ length: 300 }, (_, i) =>
+        part(`${id}-${i} ${'x'.repeat(12)}`, words, [step(`${id}${i}`, 'build', words, true)], { fullName: `${id}-${i} ${'x'.repeat(190)}`, key: `${id}${i}` }),
+      )
+    const open = [
+      ...['look', 'progress', 'settled'].map(one => `all:${one}`),
+      ...Array.from({ length: 14 }, (_, i) => `part:s${i}`),
+    ].reduce<string[]>(toggled, [])
 
-    // As many open as can be.
-    const open = Array.from({ length: 12 }, (_, i) => `since:s-${i}`).reduce<string[]>(toggled, [])
+    drawing(on, { ...SAMPLE, look: many('l'), progress: many('p'), settled: many('s') }, () => 'a line of the answer\n'.repeat(190).trim(), open)
 
-    stored(on, { ...SAMPLE, needs: many('n'), problems: many('p'), working: many('w'), since: many('s') }, open)
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
 
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-
-    // Ten are open, 190 lines each, and the pane did not give way to its error text.
-    expect(await ui.findAll({ type: 'Text', text: /^a line of the answer$/ })).toHaveLength(10 * 189)
-    expect(await ui.find({ type: 'Text', text: /could not be drawn/ })).toBeUndefined()
+    expect(await ui.findAll({ type: 'Text', text: /^a line of the answer$/ })).toHaveLength(10 * 190)
     // What is drawn last is what a pane over its limit would lose.
     expect(await ui.find({ type: 'Button', key: 'caught-up' })).toBeDefined()
     await ui.unmount()
   })
+})
 
-  test('two lines about one agent open one at a time', async ($, on) => {
-    stored(on, { ...QUIET, problems: [{ who: 'api', text: LONG }, { who: 'api', text: `${LONG} again` }] })
+describe('the strip', () => {
+  const blocks = async ($: Parameters<Parameters<typeof test>[1]>[0], on: On, strip: Brief['strip'], columns: number) => {
+    stored(on, { ...EMPTY, strip })
 
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns }, surface: 'terminal' })
+    const found = (await ui.findAll({ type: 'Text' })).filter(text => /^[\u2584 ]+$/.test(text.text))
+    const drawn = found.map(text => [text.props.color, text.text] as const)
 
-    await ui.press({ key: 'problems:api:2' })
-
-    const rows = await ui.findAll({ type: 'Text', text: /^api: / })
-
-    expect(rows.map(row => row.text)).toEqual(['api: Work out when each write was confirmed\u2026', `api: ${LONG} again`])
     await ui.unmount()
+
+    return drawn
+  }
+
+  test('has a block for each agent, in the colour of how it is doing', async ($, on) => {
+    const [whole, ...kinds] = await blocks($, on, { done: 2, needs: 1, wrong: 1, working: 3 }, 60)
+
+    expect(kinds).toEqual([
+      ['success', '\u2584\u2584\u2584 \u2584\u2584\u2584 '],
+      ['warning', '\u2584\u2584\u2584 '],
+      ['error', '\u2584\u2584\u2584 '],
+      ['inactive', '\u2584\u2584\u2584 '.repeat(3)],
+    ])
+    expect(whole?.[1]).toBe(kinds.map(kind => kind[1]).join(''))
   })
 
-  test('the list of opened lines stays short', () => {
-    let open: string[] = []
+  test('is drawn to scale for a large swarm, and one agent in trouble still shows', async ($, on) => {
+    const [whole, ...kinds] = await blocks($, on, { done: 480, needs: 1, wrong: 1, working: 18 }, 60)
 
-    for (let i = 0; i < 200; i++) {
-      open = toggled(open, `working:agent-${i}`)
-    }
-
-    expect(open).toHaveLength(10)
-    expect(open.at(-1)).toBe('working:agent-199')
-    expect(toggled(['a', 'b'], 'a')).toEqual(['b'])
+    expect(kinds.map(kind => kind[0])).toEqual(['success', 'warning', 'error', 'inactive'])
+    expect(whole?.[1].length).toBeLessThanOrEqual(59)
+    expect(whole?.[1].length).toBeGreaterThan(50)
   })
+})
+
+test('the list of opened rows stays short, but for the groups shown whole', () => {
+  let open = toggled([], 'all:settled')
+
+  for (let i = 0; i < 200; i++) {
+    open = toggled(open, `part:${i}`)
+  }
+
+  expect(open).toHaveLength(11)
+  expect(open).toContain('all:settled')
+  expect(open.at(-1)).toBe('part:199')
+  expect(toggled(['a', 'b'], 'a')).toEqual(['b'])
 })

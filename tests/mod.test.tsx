@@ -79,7 +79,7 @@ function world(on: On) {
     prompts: [] as string[],
     systems: [] as string[],
     models: [] as string[],
-    reply: '{"read":"On track: all agents are working.","findings":[]}',
+    reply: '{"findings":[],"summary":"All agents are working."}',
     isModelDown: false,
     // How long each call of the model takes, in order; a call past the end of the list answers at once.
     modelTakes: [] as number[],
@@ -197,15 +197,13 @@ function world(on: On) {
 type World = ReturnType<typeof world>
 
 /** The request the mod sent the model, as the object it is. */
-function requestOf(w: World, index = 0): { finished: string[]; changed: string[]; skipped: number } {
+function requestOf(w: World, index = 0): { changed: string[]; skipped: number } {
   const sent = JSON.parse(w.prompts[index] ?? '{}') as {
-    finished: string[]
     changed_agents: { agent: string }[]
     agents_changed_but_not_shown: number
   }
 
   return {
-    finished: sent.finished,
     changed: sent.changed_agents.map(one => one.agent),
     skipped: sent.agents_changed_but_not_shown,
   }
@@ -287,12 +285,12 @@ describe('counts', () => {
     await spawn($, w, 'dep-scan', 'api-docs', 'lint-fixer')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/3 agents: 0 done, 3 working, 0 need you/)
+    expect(await drawn($)).toMatch(/3 agents:?\s0 done, 3 working/)
 
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/3 agents: 1 done, 2 working, 0 need you/)
+    expect(await drawn($)).toMatch(/3 agents:?\s1 done, 2 working/)
   })
 
   test('a failed agent is counted apart and shown with what it said', async ($, on) => {
@@ -306,9 +304,9 @@ describe('counts', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/2 agents: 0 done, 1 working, 0 need you, 1 failed/)
-    expect(pane).toMatch(/LOOKS WRONG/)
-    expect(pane).toMatch(/bundle-audit: failed, Cannot find module/)
+    expect(pane).toMatch(/2 agents:?\s0 done, 1 working, 1 failed/)
+    expect(pane).toMatch(/NEEDS A LOOK/)
+    expect(pane).toMatch(/bundle-audit:?\sfailed, Cannot find module/)
   })
 
   test('no raw agent id is ever drawn', async ($, on) => {
@@ -354,7 +352,7 @@ describe('counts', () => {
     })
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/3 agents: 0 done, 3 working, 0 need you/)
+    expect(await drawn($)).toMatch(/3 agents:?\s0 done, 3 working/)
 
     await $.turn.complete({
       answer: '',
@@ -368,9 +366,9 @@ describe('counts', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/3 agents: 1 done, 2 working, 0 need you/)
+    expect(pane).toMatch(/3 agents:?\s1 done, 2 working/)
     // Its result text comes through empty, so the brief can only say it finished.
-    expect(pane).toMatch(/count:docs: finished/)
+    expect(pane).toMatch(/count:docs\sfinished/)
   })
 
   test('a teammate that rests after its turn is done, until it is sent more work', async ($, on) => {
@@ -387,14 +385,14 @@ describe('counts', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/3 agents: 1 done, 2 working, 0 need you/)
-    expect(pane).toMatch(/mate-a: The parser is ported\./)
+    expect(pane).toMatch(/3 agents:?\s1 done, 2 working/)
+    expect(pane).toMatch(/mate-a:?\sThe parser is ported\./)
 
     // Sent more work, it is working again, and what it said before is no longer news.
     change(w, 'mate-a', { status: 'running' })
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/3 agents: 0 done, 3 working, 0 need you/)
+    expect(await drawn($)).toMatch(/3 agents:?\s0 done, 3 working/)
     expect(await drawn($)).not.toMatch(/The parser is ported/)
   })
 
@@ -435,9 +433,9 @@ describe('counts', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/1 agent: 1 done, 0 working, 0 need you/)
-    expect(pane).toMatch(/ann: docs holds 3 files\./)
-    expect(pane).not.toMatch(/LOOKS WRONG/)
+    expect(pane).toMatch(/1 agent.* \u00b7 1 done/)
+    expect(pane).toMatch(/ann:?\sdocs holds 3 files\./)
+    expect(pane).not.toMatch(/NEEDS A LOOK/)
     expect(w.notified).toEqual([])
     // Nothing the brief says has changed, so the model is not called for it.
     expect(w.prompts).toHaveLength(calls)
@@ -452,8 +450,8 @@ describe('counts', () => {
     change(w, 'mate', { kind: 'in_process_teammate', type: 'teammate' })
     await w.clock.advance(30 * MINUTE)
 
-    expect(await drawn($)).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
-    expect(await drawn($)).not.toMatch(/LOOKS WRONG/)
+    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 1 working/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
     expect(w.notified).toEqual([])
   })
 
@@ -464,7 +462,7 @@ describe('counts', () => {
     await spawn($, w, 'a', 'b', 'c')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/3 agents: 0 done, 3 working/)
+    expect(await drawn($)).toMatch(/3 agents\s0 done, 3 working/)
 
     // As after a cleared conversation: the engine lists nobody.
     w.agents = []
@@ -552,8 +550,8 @@ describe('problem checks, live', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/LOOKS WRONG/)
-    expect(pane).toMatch(/loop-probe: looping, `ls \/nope` failed 4 times in a row/)
+    expect(pane).toMatch(/NEEDS A LOOK/)
+    expect(pane).toMatch(/loop-probe:?\slooping, `ls \/nope` failed 4 times in a row/)
     expect(w.notified).toHaveLength(1)
     expect(w.notified[0]).toMatch(/loop-probe: looping/)
 
@@ -578,15 +576,15 @@ describe('problem checks, live', () => {
 
     await w.clock.advance(4 * MINUTE)
 
-    expect(await drawn($)).not.toMatch(/LOOKS WRONG/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
 
     await w.clock.advance(2 * MINUTE)
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/api-docs: stalled, quiet for \d+m with no tool running/)
-    expect(pane).not.toMatch(/test-runner: stalled/)
-    expect(pane).toMatch(/test-runner: npm test \(for \d+m\)/)
+    expect(pane).toMatch(/api-docs:?\sstalled, quiet for \d+m with no tool running/)
+    expect(pane).not.toMatch(/test-runner:?\sstalled/)
+    expect(pane).toMatch(/1 working fine {2}longest: test-runner, \d+m/)
     expect(w.notified).toHaveLength(1)
     expect(w.notified[0]).toMatch(/api-docs: stalled/)
 
@@ -614,7 +612,8 @@ describe('problem checks, live', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/lint-fixer \+ type-cleanup: clashing, both edited src\/format\.ts/)
+    expect(pane).toMatch(/lint-fixer\sclashing with type-cleanup, both edited src\/format\.ts/)
+    expect(pane).toMatch(/type-cleanup\sclashing with lint-fixer, both edited src\/format\.ts/)
     expect(pane).not.toMatch(/tree-a.*clashing/)
     expect(w.notified).toHaveLength(1)
   })
@@ -639,8 +638,8 @@ describe('problem checks, live', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/reader: looping, made the same call 4 times: `cat notes.txt`/)
-    expect(pane).not.toMatch(/fixer: looping/)
+    expect(pane).toMatch(/reader:?\slooping, made the same call 4 times: `cat notes.txt`/)
+    expect(pane).not.toMatch(/fixer:?\slooping/)
     expect(w.notified).toHaveLength(1)
   })
 
@@ -654,12 +653,12 @@ describe('problem checks, live', () => {
     await bash($, 'fixer', 'npm test')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).not.toMatch(/LOOKS WRONG/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
 
     await bash($, 'fixer', 'npm test')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/fixer: looping, `npm test` failed 3 times in a row/)
+    expect(await drawn($)).toMatch(/fixer:?\slooping, `npm test` failed 3 times in a row/)
   })
 
   test('one pair clashing on several files is announced once, and an agent that joins is news once', async ($, on) => {
@@ -683,7 +682,8 @@ describe('problem checks, live', () => {
     await w.clock.advance(MINUTE)
 
     expect(w.notified).toHaveLength(1)
-    expect(await drawn($)).toMatch(/lint-fixer \+ type-cleanup: clashing, both edited src\/a\.ts and 2 more files/)
+    // One row for each of the two, however many files.
+    expect((await drawn($)).match(/clashing with/g)).toHaveLength(2)
 
     // A third agent joins: it looks wrong for the first time.
     await edit('docs', '/repo/src/a.ts')
@@ -760,7 +760,7 @@ describe('problem checks, live', () => {
 
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/fixer: looping, `npm test -- auth\.spec\.ts` failed 3 times\u2026/)
+    expect(await drawn($)).toMatch(/fixer:?\slooping, `npm test -- auth\.spec\.ts` failed 3 times\u2026/)
   })
 
   test('an agent whose first request is never answered is stalled after five minutes', async ($, on) => {
@@ -770,11 +770,11 @@ describe('problem checks, live', () => {
     await spawn($, w, 'dep-scan')
     await w.clock.advance(4 * MINUTE)
 
-    expect(await drawn($)).not.toMatch(/LOOKS WRONG/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
 
     await w.clock.advance(2 * MINUTE)
 
-    expect(await drawn($)).toMatch(/dep-scan: stalled, quiet for \d+m with no tool running/)
+    expect(await drawn($)).toMatch(/dep-scan:?\sstalled, quiet for \d+m with no tool running/)
     expect(w.notified).toHaveLength(1)
   })
 
@@ -791,7 +791,7 @@ describe('problem checks, live', () => {
     await bash($, 'dep-scan', 'ls src')
     await w.clock.advance(MINUTE)
 
-    expect(await drawn($)).not.toMatch(/LOOKS WRONG/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
 
     await w.clock.advance(20 * MINUTE)
 
@@ -814,7 +814,7 @@ describe('problem checks, live', () => {
     change(w, 'lead', { status: 'running' })
     await w.clock.advance(MINUTE)
 
-    expect(await drawn($)).not.toMatch(/LOOKS WRONG/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
     expect(w.notified).toEqual([])
   })
 
@@ -850,8 +850,8 @@ describe('problem checks, live', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
-    expect(pane).not.toMatch(/LOOKS WRONG/)
+    expect(pane).toMatch(/1 agent:?\s0 done, 1 working/)
+    expect(pane).not.toMatch(/NEEDS A LOOK/)
     expect(w.notified).toEqual([])
   })
 
@@ -878,10 +878,10 @@ describe('problem checks, live', () => {
     const pane = await drawn($)
 
     // Not stalled: it was heard from every minute. And no ask is listed that nothing would ever close.
-    expect(pane).not.toMatch(/researcher: stalled/)
+    expect(pane).not.toMatch(/researcher:?\sstalled/)
     // What it searches for is all there is to say of it, and it is said.
-    expect(pane).toMatch(/researcher: searching "release notes 6"/)
-    expect(pane).not.toMatch(/NEEDS YOU/)
+    expect(pane).toMatch(/1 working fine {2}longest: researcher/)
+    expect(pane).not.toMatch(/needs? you/)
   })
 
   test('an agent the person stopped is listed but not announced', async ($, on) => {
@@ -894,7 +894,7 @@ describe('problem checks, live', () => {
     finish(w, 'dep-scan', 'killed')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/dep-scan: stopped early/)
+    expect(await drawn($)).toMatch(/dep-scan:?\sstopped early/)
     expect(w.notified).toEqual([])
     expect(w.toasts).toEqual([])
   })
@@ -921,16 +921,16 @@ describe('needs you', () => {
 
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).not.toMatch(/NEEDS YOU/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
     expect(w.notified).toEqual([])
 
     await w.clock.advance(10 * SECOND)
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/2 agents: 0 done, 1 working, 1 needs you/)
-    expect(pane).toMatch(/NEEDS YOU/)
-    expect(pane).toMatch(/auth-refactor: wants to run git push origin feat\/auth/)
+    expect(pane).toMatch(/2 agents:?\s0 done, 1 working, 1 needs you/)
+    expect(pane).toMatch(/NEEDS A LOOK/)
+    expect(pane).toMatch(/auth-refactor:?\swants to run git push origin feat\/auth/)
     expect(w.notified).toHaveLength(1)
     expect(w.notified[0]).toMatch(/auth-refactor needs you/)
 
@@ -942,7 +942,7 @@ describe('needs you', () => {
     })
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).not.toMatch(/NEEDS YOU/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
     expect(w.notified).toHaveLength(1)
   })
 
@@ -974,14 +974,14 @@ describe('needs you', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/2 agents: 0 done, 1 working, 1 needs you/)
-    expect(pane).toMatch(/db-migration: asks "Drop the legacy sessions table\?"/)
+    expect(pane).toMatch(/2 agents:?\s0 done, 1 working, 1 needs you/)
+    expect(pane).toMatch(/db-migration:?\sasks "Drop the legacy sessions table\?"/)
     expect(w.notified).toHaveLength(1)
 
     await w.clock.advance(30 * MINUTE)
     await asked
 
-    expect(await drawn($)).not.toMatch(/NEEDS YOU/)
+    expect(await drawn($)).not.toMatch(/needs? you|asks "/)
   })
 
   test('an ask nobody can answer is a refusal, not a wait', async ($, on) => {
@@ -998,7 +998,7 @@ describe('needs you', () => {
     })
     await w.clock.advance(MINUTE)
 
-    expect(await drawn($)).not.toMatch(/NEEDS YOU/)
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK/)
     expect(w.notified).toEqual([])
   })
 })
@@ -1016,16 +1016,16 @@ describe('since you last looked', () => {
     const ui = await $.ui.mount(PANE)
     const before = (await ui.findAll({ type: 'Text' })).map(found => found.text).join('\n')
 
-    expect(before).toMatch(/SINCE YOU LAST LOOKED/)
-    expect(before).toMatch(/dep-scan: Only lodash 4\.17\.20 is outdated/)
+    expect(before).toMatch(/1 part, 1 new/)
+    expect(before).toMatch(/dep-scan:?\sOnly lodash 4\.17\.20 is outdated/)
 
     await ui.press({ key: 'caught-up' })
     await ui.unmount()
 
     const after = await drawn($)
 
-    expect(after).not.toMatch(/SINCE YOU LAST LOOKED/)
-    expect(after).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
+    expect(after).toMatch(/SETTLED {2}1 part$/m)
+    expect(after).toMatch(/2 agents:?\s1 done, 1 working/)
   })
 
   test('running /swarm-brief again starts the list fresh', async ($, on) => {
@@ -1050,7 +1050,8 @@ describe('since you last looked', () => {
     const pane = await drawn($)
 
     expect(pane).toMatch(/Docs are written/)
-    expect(pane).not.toMatch(/Only lodash is outdated/)
+    // Still there, and no longer new.
+    expect(pane).toMatch(/2 parts, 1 new/)
   })
 })
 
@@ -1076,7 +1077,7 @@ describe('the written part', () => {
 
     // The pane opened by itself, and all four are working with nothing to report yet.
     expect(w.opened).toEqual(['swarm-brief'])
-    expect(await drawn($)).toMatch(/4 agents: 0 done, 4 working, 0 need you/)
+    expect(await drawn($)).toMatch(/4 agents:?\s0 done, 4 working/)
 
     await bash($, 'dep-scan', 'npm outdated')
     await w.clock.advance(3 * MINUTE)
@@ -1095,8 +1096,8 @@ describe('the written part', () => {
     const w = world(on)
 
     w.reply = JSON.stringify({
-      read: 'On track: one agent finished and two are working.',
-      findings: [{ agents: ['dep-scan'], text: 'only lodash is outdated' }],
+      findings: [{ agents: ['dep-scan'], text: 'only lodash is outdated', open: false, fixes: false }],
+      summary: 'One is through and the others are close.',
     })
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs', 'lint-fixer')
@@ -1143,9 +1144,9 @@ describe('the written part', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/On track: one agent finished and two are working/)
-    expect(pane).toMatch(/dep-scan: only lodash is outdated/)
-    expect(pane).toMatch(/brief: 3 calls, 2\.7k in \/ 360 out tokens/)
+    expect(pane).toMatch(/One is through and the others are close/)
+    expect(pane).toMatch(/dep-scan:?\sonly lodash is outdated/)
+    expect(pane).toMatch(/brief:?\s3 calls, 2\.7k in \/ 360 out tokens/)
   })
 
   test('a failed call keeps the counts and checks and says how old the written part is', async ($, on) => {
@@ -1167,9 +1168,9 @@ describe('the written part', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/2 agents: 1 done, 0 working, 0 need you, 1 failed/)
-    expect(pane).toMatch(/LOOKS WRONG/)
-    expect(pane).toMatch(/api-docs: failed, Cannot find module/)
+    expect(pane).toMatch(/2 agents.* \u00b7 1 done \u00b7 1 failed/)
+    expect(pane).toMatch(/LEFT FOR YOU/)
+    expect(pane).toMatch(/api-docs:?\sfailed, Cannot find module/)
     expect(pane).toMatch(/Written part is \d+m old \(last call failed: overloaded 529\)/)
   })
 
@@ -1186,10 +1187,10 @@ describe('the written part', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
+    expect(pane).toMatch(/2 agents:?\s1 done, 1 working/)
     expect(pane).toMatch(/No written part yet \(last call failed: the reply could not be read\)/)
     // What finished still shows, in the agent's own words.
-    expect(pane).toMatch(/dep-scan: Only lodash is outdated/)
+    expect(pane).toMatch(/dep-scan:?\sOnly lodash is outdated/)
   })
 
   test('a call that failed is not made again until something else changes', async ($, on) => {
@@ -1216,14 +1217,14 @@ describe('the written part', () => {
     expect(w.prompts).toHaveLength(2)
   })
 
-  test('twenty results at the end: one final brief, and whoever it left out speaks for themselves', { timeoutMs: 60_000 }, async ($, on) => {
+  test('twenty results at the end: one final brief tells of all of them, and an unclear one speaks for itself', { timeoutMs: 60_000 }, async ($, on) => {
     const w = world(on)
     const names = Array.from({ length: 20 }, (_, i) => `worker-${String(i).padStart(2, '0')}`)
 
     // A model that does as it is asked, and says "unclear" where it was told nothing.
     w.reply = JSON.stringify({
-      read: 'On track: all finished.',
-      findings: names.map(name => ({ text: 'unclear', agents: [name] })),
+      findings: names.map(name => ({ text: 'unclear', agents: [name], open: false, fixes: false })),
+      summary: 'All finished.',
     })
     await start($)
     await spawn($, w, ...names)
@@ -1238,10 +1239,9 @@ describe('the written part', () => {
     await w.clock.advance(30 * MINUTE)
 
     expect(w.prompts).toHaveLength(1)
-    expect(requestOf(w).changed).toHaveLength(12)
-    expect(requestOf(w).skipped).toBe(8)
-    // It is only asked about agents it was told the result of.
-    expect([...requestOf(w).finished].sort()).toEqual([...requestOf(w).changed].sort())
+    // More than one call usually tells of: this one takes them all, and less of each.
+    expect([...requestOf(w).changed].sort()).toEqual(names)
+    expect(requestOf(w).skipped).toBe(0)
 
     for (const name of ['worker-00', 'worker-19']) {
       const card = await $.command.run({ command: 'swarm-brief', args: name, ...TYPED })
@@ -1252,7 +1252,7 @@ describe('the written part', () => {
     expect(await drawn($)).not.toMatch(/unclear/)
   })
 
-  test('results that did not fit in one call go into the next while agents still work', async ($, on) => {
+  test('twenty results at once go into one call while others still work, and nobody is told of twice', async ($, on) => {
     const w = world(on)
     const names = Array.from({ length: 20 }, (_, i) => `worker-${String(i).padStart(2, '0')}`)
 
@@ -1269,26 +1269,22 @@ describe('the written part', () => {
 
     expect(w.prompts).toHaveLength(1)
 
-    await w.clock.advance(MINUTE)
-
-    expect(w.prompts).toHaveLength(2)
-
-    const told = [...requestOf(w, 0).changed, ...requestOf(w, 1).changed]
+    const told = requestOf(w, 0).changed
 
     for (const name of names) {
       expect(told.filter(one => one === name)).toHaveLength(1)
     }
 
-    // Everybody has been told of: no third call.
+    // Everybody has been told of: no second call.
     await w.clock.advance(3 * MINUTE)
 
-    expect(w.prompts).toHaveLength(2)
+    expect(w.prompts).toHaveLength(1)
   })
 
   test('an agent that answers a follow-up is told of again, and its first finding is gone meanwhile', async ($, on) => {
     const w = world(on)
 
-    w.reply = JSON.stringify({ read: 'On track.', findings: [{ agents: ['dep-scan'], text: 'lodash alone is behind' }] })
+    w.reply = JSON.stringify({ findings: [{ agents: ['dep-scan'], text: 'lodash alone is behind', open: false, fixes: false }], summary: 'Fine.' })
     await start($)
     await spawn($, w, 'dep-scan')
     w.pane = 'drawn'
@@ -1296,7 +1292,7 @@ describe('the written part', () => {
     finish(w, 'dep-scan')
     await w.clock.advance(10 * SECOND)
 
-    expect(await drawn($)).toMatch(/dep-scan: lodash alone is behind/)
+    expect(await drawn($)).toMatch(/dep-scan:?\slodash alone is behind/)
 
     // Woken with a question, it answers within the same minute.
     w.spawnIds.push(idOf('dep-scan'))
@@ -1315,21 +1311,21 @@ describe('the written part', () => {
     await w.clock.advance(5 * SECOND)
     await answer($, 'dep-scan', 'Upgrade to lodash 4.17.21.')
     finish(w, 'dep-scan')
-    w.reply = JSON.stringify({ read: 'On track.', findings: [{ agents: ['dep-scan'], text: '4.17.21 is the safe lodash' }] })
+    w.reply = JSON.stringify({ findings: [{ agents: ['dep-scan'], text: '4.17.21 is the safe lodash', open: false, fixes: false }], summary: 'Fine.' })
     await w.clock.advance(5 * SECOND)
 
     expect(w.prompts).toHaveLength(1)
-    expect(await drawn($)).toMatch(/dep-scan: Upgrade to lodash 4\.17\.21\./)
+    expect(await drawn($)).toMatch(/dep-scan:?\sUpgrade to lodash 4\.17\.21\./)
 
     await w.clock.advance(MINUTE)
 
     expect(w.prompts).toHaveLength(2)
     // The model is not handed its own outdated finding: given it, it repeats it.
-    expect(JSON.parse(w.prompts[1] ?? '{}')).toMatchObject({ previous_findings: [], finished: ['dep-scan'] })
-    expect(await drawn($)).toMatch(/dep-scan: 4\.17\.21 is the safe lodash/)
+    expect(w.prompts[1]).not.toContain('lodash alone is behind')
+    expect(await drawn($)).toMatch(/dep-scan:?\s4\.17\.21 is the safe lodash/)
   })
 
-  test('the read says how old it is once new agents have started', async ($, on) => {
+  test('the summary gives way to a plain one once it is out of date', async ($, on) => {
     const w = world(on)
 
     await start($)
@@ -1339,14 +1335,17 @@ describe('the written part', () => {
     finish(w, 'dep-scan')
     await w.clock.advance(10 * SECOND)
 
-    expect(await drawn($)).toMatch(/On track: all agents are working\.$/m)
+    expect(await drawn($)).toMatch(/All agents are working\.$/m)
 
     await spawn($, w, 'late-one')
     await w.clock.advance(2 * MINUTE)
 
-    // No call for a start alone, but no pretending that it was counted in either.
+    // No call for a start alone.
     expect(w.prompts).toHaveLength(1)
-    expect(await drawn($)).toMatch(/On track: all agents are working\. \(written 2m ago\)/)
+    expect(await drawn($)).toMatch(/All agents are working/)
+    await w.clock.advance(2 * MINUTE)
+    expect(await drawn($)).not.toMatch(/All agents are working/)
+    expect(await drawn($)).toMatch(/Going fine so far/)
   })
 
   test('a call that was given up on cannot overwrite a newer one when it lands at last', async ($, on) => {
@@ -1354,7 +1353,7 @@ describe('the written part', () => {
 
     // The first call hangs for ten minutes, long past the mod's patience.
     w.modelTakes = [10 * MINUTE]
-    w.reply = '{"read":"On track: the old read.","findings":[]}'
+    w.reply = '{"findings":[],"summary":"This is the old read."}'
     await start($)
     await spawn($, w, 'dep-scan', 'api-docs')
     w.pane = 'drawn'
@@ -1362,7 +1361,7 @@ describe('the written part', () => {
     finish(w, 'dep-scan')
     await w.clock.advance(10 * SECOND)
 
-    w.reply = '{"read":"On track: the new read.","findings":[]}'
+    w.reply = '{"findings":[],"summary":"This is the new read."}'
     await answer($, 'api-docs', 'Docs are written.')
     finish(w, 'api-docs')
     await w.clock.advance(5 * MINUTE)
@@ -1453,7 +1452,7 @@ describe('/swarm-brief', () => {
     const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
     expect(w.opened).toEqual(['swarm-brief'])
-    expect(out.text).toBe('2 agents: 0 done, 2 working, 0 need you')
+    expect(out.text).toBe('2 agents: 0 done, 2 working')
     expect(out.isTextDisplayOnly).toBe(true)
   })
 
@@ -1468,7 +1467,7 @@ describe('/swarm-brief', () => {
 
     const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
-    expect(out.text).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
+    expect(out.text).toMatch(/2 agents:?\s1 done, 1 working/)
     expect(out.text).toMatch(/dep-scan: Only lodash is outdated/)
   })
 
@@ -1581,7 +1580,7 @@ describe('/swarm-brief', () => {
     expect(w.opened).toHaveLength(2)
   })
 
-  test('what one /swarm-brief showed is not listed again by the next', async ($, on) => {
+  test('what one /swarm-brief showed is not new to the next', async ($, on) => {
     const w = world(on)
 
     await start($)
@@ -1592,12 +1591,12 @@ describe('/swarm-brief', () => {
     // Only the command's own look finds out that alpha is done.
     await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
-    expect(await drawn($)).toMatch(/alpha: Alpha result: 12 files\./)
+    expect(await drawn($)).toMatch(/alpha:?\sAlpha result: 12 files\./)
 
     await w.clock.advance(MINUTE)
     await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
-    expect(await drawn($)).not.toMatch(/Alpha result/)
+    expect(await drawn($)).toMatch(/SETTLED {2}1 part$/m)
   })
 
   test('the pane holds every agent, so /swarm-brief only answers with the counts', async ($, on) => {
@@ -1618,11 +1617,11 @@ describe('/swarm-brief', () => {
 
     const pane = await drawn($)
 
-    expect(out.text).toBe('6 agents: 5 done, 1 working, 0 need you')
-    expect(pane).not.toMatch(/more/)
+    expect(out.text).toBe('6 agents: 5 done, 1 working')
+    expect(pane).not.toMatch(/\+\d+ more/)
 
     for (const name of names) {
-      expect(pane).toMatch(new RegExp(`${name}: Result of ${name}\\.`))
+      expect(pane).toMatch(new RegExp(`${name}\\sResult of ${name}\\.`))
     }
   })
 
@@ -1642,7 +1641,7 @@ describe('/swarm-brief', () => {
     })
     await w.clock.advance(3 * SECOND)
 
-    expect(text).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
+    expect(text).toMatch(/1 agent:?\s0 done, 1 working/)
   })
 
   test('run by anything but the person, it opens nothing and does not count as a look', async ($, on) => {
@@ -1668,7 +1667,7 @@ describe('/swarm-brief', () => {
     }
 
     expect(w.opened).toEqual([])
-    expect(await drawn($)).toMatch(/dep-scan: Only lodash is outdated\./)
+    expect(await drawn($)).toMatch(/dep-scan:?\sOnly lodash is outdated\./)
   })
 
   test('is registered to run at once, while Claude is busy', async ($, on) => {
@@ -1730,7 +1729,7 @@ describe('/swarm-brief', () => {
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
+    expect(await drawn($)).toMatch(/2 agents:?\s1 done, 1 working/)
   })
 
   test('ask never finds an agent in the letters of an ordinary sentence', async ($, on) => {
@@ -1952,7 +1951,7 @@ describe('a reload of the mod', () => {
     finish(w, 'dep-scan')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/2 agents: 1 done, 1 working, 0 need you/)
+    expect(await drawn($)).toMatch(/2 agents:?\s1 done, 1 working/)
     // Said once, however often it fails.
     await w.clock.advance(MINUTE)
 
@@ -1963,17 +1962,15 @@ describe('a reload of the mod', () => {
     const w = world(on)
     const old = {
       hasAgents: true,
-      counts: '7 agents: 7 done, 0 working, 0 need you',
-      needs: [],
-      moreNeeds: 0,
-      problems: [],
-      moreProblems: 0,
-      sinceTitle: '',
-      since: [],
-      moreSince: 0,
-      working: [],
-      moreWorking: 0,
-      read: null,
+      isOver: true,
+      strip: { done: 7, needs: 0, wrong: 0, working: 0 },
+      healthy: '',
+      title: '7 agents',
+      counts: '7 done, 0 working',
+      summary: 'All finished.',
+      look: [],
+      progress: [],
+      settled: [],
       stale: null,
       footer: null,
     }
@@ -1981,7 +1978,7 @@ describe('a reload of the mod', () => {
 
     on('state.get', (_, e, next) =>
       isOld && e.plugin === 'swarm-brief' && e.key === 'brief'
-        ? { value: { value: { shape: 'brief-2', value: old }, version: 1 } }
+        ? { value: { value: { shape: 'brief-3', value: old }, version: 1 } }
         : next(e),
     )
     on('state.set', (_, e, next) => {
@@ -1993,10 +1990,77 @@ describe('a reload of the mod', () => {
     })
     await start($)
 
-    expect(await drawn($)).toMatch(/7 agents: 7 done/)
+    expect(await drawn($)).toMatch(/7 agents\s7 done/)
 
     await w.clock.advance(5 * SECOND)
 
+    expect(await drawn($)).toMatch(/No subagents yet/)
+  })
+})
+
+describe('/swarm-brief demo', () => {
+  const play = async ($: Engine) => String((await $.command.run({ command: 'swarm-brief', args: 'demo', ...TYPED })).text)
+
+  test('plays a made-up swarm to its end, calls no model and announces nothing', { timeoutMs: 60_000 }, async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    expect(await play($)).toMatch(/costs no tokens/)
+    expect(w.opened).toEqual(['swarm-brief'])
+
+    const seen: string[] = []
+
+    for (let i = 0; i < 10; i += 1) {
+      await w.clock.advance(5 * SECOND)
+      seen.push(await drawn($))
+    }
+
+    expect(seen[0]).toMatch(/Demo: \d+ agents/)
+    expect(seen.join('\n')).toMatch(/NEEDS A LOOK/)
+    expect(seen.at(-1)).toMatch(/Demo: Swarm finished in \d+m/)
+    expect(seen.at(-1)).toMatch(/LEFT FOR YOU/)
+    expect(seen.at(-1)).toMatch(/made up, no tokens spent/)
+    expect(w.prompts).toEqual([])
+    expect([...w.notified, ...w.toasts, ...w.logs]).toEqual([])
+
+    // The last picture goes by itself.
+    await w.clock.advance(2 * MINUTE)
+    expect(await drawn($)).toMatch(/No subagents yet/)
+  })
+
+  test('gives way to real agents, and does not start while they work', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await play($)
+    await w.clock.advance(5 * SECOND)
+    expect(await drawn($)).toMatch(/Demo:/)
+    await spawn($, w, 'dep-scan')
+    await w.clock.advance(5 * SECOND)
+    expect(await drawn($)).not.toMatch(/Demo:/)
+    expect(await drawn($)).toMatch(/1 agent\s0 done, 1 working/)
+    expect(await play($)).toMatch(/Your own agents are at work/)
+    expect(await drawn($)).not.toMatch(/Demo:/)
+  })
+
+  test('/swarm-brief ends it, and so does Caught up', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await play($)
+    await w.clock.advance(2 * SECOND)
+    await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
+    expect(await drawn($)).toMatch(/No subagents yet/)
+
+    await play($)
+    await w.clock.advance(2 * SECOND)
+
+    const ui = await $.ui.mount(PANE)
+
+    await ui.press({ key: 'caught-up' })
+    await ui.unmount()
+    expect(await drawn($)).toMatch(/No subagents yet/)
+    await w.clock.advance(10 * SECOND)
     expect(await drawn($)).toMatch(/No subagents yet/)
   })
 })
@@ -2019,7 +2083,7 @@ describe('the mod keeps going', () => {
     w.isEngineHung = false
     await w.clock.advance(4 * MINUTE)
 
-    expect(await drawn($)).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
+    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 1 working/)
   })
 })
 
@@ -2077,6 +2141,6 @@ describe('the mod stays out of the way', () => {
     w.isEngineDown = false
     await w.clock.advance(MINUTE)
 
-    expect(await drawn($)).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
+    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 1 working/)
   })
 })

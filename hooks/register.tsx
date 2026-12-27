@@ -4,7 +4,8 @@ import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 import type { Agent, Alert, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
 
 import { agentNames, finishedAt, isEnded, nameAgents, openAsks, outcome } from './agents'
-import { KIND_WORDS, briefText, buildBrief, findingFor } from './brief'
+import { KIND_WORDS, briefText, buildBrief, findingFor, partNotes, stepDetail, swarmMark } from './brief'
+import type { BriefInput } from './brief'
 import { findProblems } from './checks'
 import {
   MESSAGE_MAX,
@@ -17,8 +18,10 @@ import {
   splitAsk,
 } from './commands'
 import type { Named } from './commands'
+import { DEMO_SECONDS, DEMO_SPEED, demoAt } from './demo'
 import { drawAlerts, keepAlerts } from './alerts'
-import { drawPane, toggled } from './pane'
+import { drawPane, partKey, stepKey, toggled } from './pane'
+import { placeAgents } from './parts'
 import { pastKey, pastOf, rejoin, restorePast } from './past'
 import { clean, hash } from './text'
 import {
@@ -77,7 +80,7 @@ const LIMITS: Limits = {
   trimTask: 200, // Characters of each agent's task that are sent
   trimMessage: 400, // Characters of each agent's latest message that are sent
   trimResult: 1200, // Characters of each agent's final result that are sent
-  maxOutputTokens: 2000, // A cap, not a target: a small model may think before it answers
+  maxOutputTokens: 5000, // A cap, not a target: a small model may think before it answers
   modelTimeoutSeconds: 45,
 }
 
@@ -103,11 +106,12 @@ const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'cons
 // its start, its length and a hash of its first part, so that noting a call
 // costs the same however large its input is.
 const LONG_ARGUMENT = 4000
-// The most finished agents named in one request, so the reply always fits.
-const MAX_FINISHED_SENT = 20
+// When more finished agents are waiting to be told of than fit in one call (the
+// pane was closed for a while, say), one call takes this many and less of each.
+const CATCH_UP = { maxAgentsPerWrite: 40, trimResult: 500 }
 // The most findings held at once. Past it the oldest are dropped, and those
 // agents show the start of their own answer again.
-const MAX_FINDINGS_HELD = 60
+const MAX_FINDINGS_HELD = 400
 // The person's own typing: at the terminal, over Remote Control, or in an app
 // or script of theirs that runs Claude Code. Not another mod, a schedule, a
 // channel or another session, which can all run a command too.
@@ -131,19 +135,20 @@ const COMMAND_WAITS_MS = 2000
 // suspended. No agent did anything then, so that time is not held against one.
 const SLEPT_MS = Math.max(30_000, 3 * LIMITS.tickSeconds * 1000)
 
+// How long the demo's last picture stays before the pane goes back to the real thing.
+const DEMO_HOLDS_SECONDS = 60
+
 const EMPTY_BRIEF: Brief = {
   hasAgents: false,
+  isOver: false,
+  title: '',
   counts: '',
-  needs: [],
-  moreNeeds: 0,
-  problems: [],
-  moreProblems: 0,
-  sinceTitle: '',
-  since: [],
-  moreSince: 0,
-  working: [],
-  moreWorking: 0,
-  read: null,
+  strip: { done: 0, needs: 0, wrong: 0, working: 0 },
+  summary: '',
+  look: [],
+  progress: [],
+  healthy: '',
+  settled: [],
   stale: null,
   footer: null,
 }
@@ -165,7 +170,7 @@ const EMPTY_PAST: Past = { swarm: 1, swarmEndedAt: null, agents: [], active: [],
 // Change a tag when the value's fields change: it declines what an earlier
 // version stored, which outlives a reload.
 const briefAtom = atom({ plugin: 'swarm-brief', key: 'brief' } as const, EMPTY_BRIEF, {
-  shape: 'brief-2',
+  shape: 'brief-3',
 })
 const memoAtom = atom({ plugin: 'swarm-brief', key: 'memo' } as const, EMPTY_MEMO, {
   shape: 'memo-2',
@@ -212,6 +217,12 @@ let remembered = ''
 let logged = new Set<string>()
 // After a reload: what is kept of the agents the list shows, until the list is read.
 let rejoining: PastActive[] = []
+// The swarm a reload came in the middle of. What its agents edited before is not known.
+let rejoinedSwarm = 0
+
+// The demo: when it began, or 0 while none plays.
+let demoBegan = 0
+let demoTimer: { cancel: () => void } | undefined
 
 // The pane
 let openedForSwarm = 0
@@ -323,9 +334,14 @@ function isNews(problem: Problem): boolean {
   return at !== undefined && at >= memo.since
 }
 
-/** How many finished agents the model has still to be told of. */
+/** The agents the model is told of: the ones the pane is about. Of an older swarm only what is news. */
+function tellable(agents: Agent[]): Agent[] {
+  return agents.filter(agent => agent.swarm === tracker.swarm || (finishedAt(agent) ?? Infinity) >= memo.since)
+}
+
+/** How many finished agents the model has still to be told of. What the person has dealt with is not owed. */
 function owedNow(agents: Agent[]): number {
-  return owedCount({ agents, sent, since: memo.since, limits: LIMITS })
+  return owedCount({ agents: tellable(agents), sent, since: memo.caughtUpAt ?? 0, limits: LIMITS })
 }
 
 /** Whether the swarm is over and its one final brief has not been made yet. */
@@ -353,6 +369,7 @@ async function loadMemo($: EngineInterface): Promise<void> {
   const past = await read($, pastAtom)
 
   rejoining = restorePast(tracker, past, now)
+  rejoinedSwarm = past.agents.length + past.active.length > 0 ? tracker.swarm : 0
   openedForSwarm = past.paneOpenedFor
   remembered = pastMark()
   published = JSON.stringify(await read($, briefAtom))
@@ -392,14 +409,9 @@ async function saveMemo($: EngineInterface): Promise<void> {
   await update($, memoAtom, () => memo)
 }
 
-/** The brief in words, from what is known at `now`. */
-function briefOf(agents: Agent[], problems: Problem[], now: number): Brief {
-  if (agents.length === 0) {
-    // One fixed value, so nothing is rewritten as time passes.
-    return EMPTY_BRIEF
-  }
-
-  return buildBrief({
+/** What every question about the brief is answered from. */
+function briefInput(agents: Agent[], problems: Problem[], now: number): BriefInput {
+  return {
     agents,
     swarm: tracker.swarm,
     problems,
@@ -407,7 +419,59 @@ function briefOf(agents: Agent[], problems: Problem[], now: number): Brief {
     limits: LIMITS,
     now,
     isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenFor(),
-  })
+    isRejoined: rejoinedSwarm === tracker.swarm,
+  }
+}
+
+/** The invented swarm of the demo as it stands at `now`, or null while none plays. */
+function demoInput(now: number): BriefInput | null {
+  if (demoBegan === 0) {
+    return null
+  }
+
+  const seconds = Math.min(DEMO_SECONDS, Math.max(0, (now - demoBegan) / 1000))
+
+  return {
+    ...demoAt(seconds, demoBegan, LIMITS),
+    swarm: 1,
+    limits: LIMITS,
+    now: demoBegan + seconds * 1000 * DEMO_SPEED,
+  }
+}
+
+/** The brief in words, from what is known at `now`. */
+function briefOf(agents: Agent[], problems: Problem[], now: number): Brief {
+  const demo = demoInput(now)
+
+  if (demo !== null) {
+    const brief = buildBrief(demo)
+
+    return { ...brief, title: `Demo: ${brief.title}`, footer: 'made up, no tokens spent' }
+  }
+
+  // One fixed value while there is nobody, so nothing is rewritten as time passes.
+  return agents.length === 0 ? EMPTY_BRIEF : buildBrief(briefInput(agents, problems, now))
+}
+
+/** All there is to say of one agent, for a row the person opened. */
+function detailOf(agentId: string): string {
+  const demo = demoInput(nowMs())
+  const invented = demo?.agents.find(one => one.id === agentId)
+
+  if (demo !== null && invented !== undefined) {
+    return stepDetail(invented, demo)
+  }
+
+  const agent = tracker.agents.get(agentId)
+
+  if (agent === undefined) {
+    return ''
+  }
+
+  const agents = allAgents()
+  const now = nowMs()
+
+  return stepDetail(agent, briefInput(agents, findProblems(agents, LIMITS, now), now))
 }
 
 /** Redraws the pane when the brief changed. */
@@ -795,9 +859,13 @@ async function goTo($: EngineInterface, alert: Alert): Promise<void> {
     const isOnScreen = !alert.isWorkflow && (await $.ui.view({ agentId: alert.agentId })).deny === undefined
 
     if (!isOnScreen) {
-      const key = `${alert.isAsk ? 'needs' : 'problems'}:${alert.who.replace(/:$/, '')}`
+      const place = placeAgents(allAgents()).get(alert.agentId)
+      // Its part, and in there the agent itself.
+      const keys = [...(place === undefined ? [] : [partKey(place.key)]), stepKey(alert.agentId)]
 
-      await update($, openAtom, open => (open.includes(key) ? open : toggled(open, key)))
+      await update($, openAtom, open =>
+        keys.reduce((all, key) => (all.includes(key) ? all : toggled(all, key)), open),
+      )
       await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
     }
 
@@ -939,42 +1007,34 @@ async function write(
 
   try {
     const names = nameAgents(agents)
-    const ids = new Map([...names].map(([id, name]) => [name, id] as const))
     const latest = await readLatest($, agents)
-    const picked = pickChanges({ agents, names, sent, latest, limits: LIMITS, now, since: memo.since })
-    const brief = buildBrief({ agents, swarm: tracker.swarm, problems, memo, limits: LIMITS, now })
-    // What the brief lists as finished since the person last looked.
-    const news = agents.filter(agent => {
-      const at = finishedAt(agent)
-
-      return at !== undefined && at >= memo.since && outcome(agent) === 'done'
-    })
-    const newsIds = new Set(news.map(agent => agent.id))
-    // Named to the model: only the ones it has been told the result of, now or
-    // before. Asked about one it knows nothing of, it can only say "unclear".
-    // The newest, few enough that a finding for each fits in one reply.
-    const finished = news
-      .filter(agent => picked.prints[agent.id] !== undefined || sent[agent.id] === fingerprint(agent, ''))
-      .sort((a, b) => (finishedAt(b) ?? 0) - (finishedAt(a) ?? 0))
-      .slice(0, MAX_FINISHED_SENT)
-    const finishedIds = new Set(finished.map(agent => agent.id))
-    const only = (findings: Written['findings'], keep: (id: string) => boolean) =>
-      findings
-        .map(finding => ({ ...finding, agentIds: finding.agentIds.filter(keep) }))
-        .filter(finding => finding.agentIds.length > 0)
-    // The findings that still stand. Not one about an agent that is told of
-    // anew: it was about an older answer, and given it the model repeats it.
-    const earlier = only(memo.written?.findings ?? [], id => newsIds.has(id) && picked.prints[id] === undefined)
-    // The ones among them the model starts from.
-    const previous =
-      memo.written === null ? null : { ...memo.written, findings: only(earlier, id => finishedIds.has(id)) }
-    const request = buildRequest({
-      counts: brief.counts,
-      needs: brief.needs,
-      problems: brief.problems,
-      finished: finished.map(agent => names.get(agent.id) ?? '').filter(name => name !== ''),
-      previous,
+    const picked = pickChanges({
+      agents: tellable(agents),
       names,
+      places: placeAgents(agents),
+      sent,
+      latest,
+      limits: owedNow(agents) > LIMITS.maxAgentsPerWrite ? { ...LIMITS, ...CATCH_UP } : LIMITS,
+      now,
+      since: memo.caughtUpAt ?? 0,
+    })
+    // The agents as they are now: what the model writes is about this moment,
+    // and they move on while it does.
+    const then = agents.map(agent => ({ ...agent, asks: [...agent.asks] }))
+    // A finding counts for an agent whose result this very request holds, and for no other.
+    const ids = new Map(
+      then
+        .filter(agent => picked.prints[agent.id] !== undefined && finishedAt(agent) !== undefined)
+        .map(agent => [names.get(agent.id) ?? '', agent.id] as const),
+    )
+    const input = briefInput(then, problems, now)
+    const brief = buildBrief(input)
+    const isSummaryCurrent = memo.written !== null && memo.written.mark === swarmMark(input)
+    const request = buildRequest({
+      counts: `${brief.title}: ${brief.counts}`,
+      parts: partNotes(input),
+      // One that no longer holds would only be repeated.
+      previous: isSummaryCurrent ? (memo.written?.read ?? null) : null,
       changes: picked.changes,
       skipped: picked.skipped,
     })
@@ -997,22 +1057,24 @@ async function write(
     if (mine !== writeNumber) {
       // Given up on, and a newer call has been made since: this one is old news.
     } else if (parsed !== null) {
-      // An earlier finding the model left out this time still stands.
-      const covered = new Set(parsed.findings.flatMap(finding => finding.agentIds))
-      const kept = only(earlier, id => !covered.has(id))
-
       sent = { ...sent, ...picked.prints }
-      memo = {
-        ...memo,
-        written: {
-          at,
-          read: parsed.read,
-          findings: [...parsed.findings, ...kept].slice(0, MAX_FINDINGS_HELD),
-          counts: brief.counts,
-        },
-        writtenFor: signature,
-        writeError: null,
+
+      // The findings about every other agent still stand. Not one about an
+      // agent that was told of anew: it was about an older answer.
+      const covered = new Set([...Object.keys(picked.prints), ...parsed.findings.flatMap(one => one.agentIds)])
+      const kept = (memo.written?.findings ?? [])
+        .map(one => ({ ...one, agentIds: one.agentIds.filter(id => !covered.has(id) && tracker.agents.has(id)) }))
+        .filter(one => one.agentIds.length > 0)
+      const written: Written = {
+        at,
+        read: parsed.summary,
+        findings: [...parsed.findings, ...kept].slice(0, MAX_FINDINGS_HELD),
+        counts: brief.counts,
       }
+
+      memo = { ...memo, told: { ...sent }, written, writtenFor: signature, writeError: null }
+      // Which parts need a look by what it just found: once that changes, its summary may be wrong.
+      memo = { ...memo, written: { ...written, mark: swarmMark({ ...input, memo }) } }
       failedFor = ''
     } else {
       memo = { ...memo, writeError: { at, why: whyFailed(answer) } }
@@ -1101,7 +1163,65 @@ function namesOf(agents: Agent[]): string {
   return all.length === 0 ? 'none yet' : listNames(all, 8)
 }
 
+/** Plays the invented swarm in the pane. It starts no agent, calls no model and tells nobody anything. */
+async function playDemo($: EngineInterface, isFromPerson: boolean): Promise<string> {
+  if (!isFromPerson) {
+    return 'The demo only plays when you type /swarm-brief demo yourself.'
+  }
+
+  if (activeCount(tracker) > 0) {
+    return 'Your own agents are at work, so the pane stays with them. Try the demo once they are done.'
+  }
+
+  const opened = await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
+
+  if (!opened.isPlaced) {
+    return 'There is no room for the pane here. Make the window wider and try again.'
+  }
+
+  endDemo()
+  demoBegan = await syncClock($)
+  await publish($, allAgents(), [], demoBegan)
+  demoTimer = $.clock.every(1000, () => void tickDemo($))
+
+  return `Playing a made-up swarm for ${DEMO_SECONDS} seconds. It costs no tokens. /swarm-brief ends it.`
+}
+
+async function tickDemo($: EngineInterface): Promise<void> {
+  try {
+    const now = await syncClock($)
+
+    // Real agents always come first, and the last picture does not stay for ever.
+    if (activeCount(tracker) > 0 || now - demoBegan > (DEMO_SECONDS + DEMO_HOLDS_SECONDS) * 1000) {
+      endDemo()
+    }
+
+    const agents = allAgents()
+
+    await publish($, agents, findProblems(agents, LIMITS, now), now)
+  } catch (error) {
+    endDemo()
+    report($, 'the demo', error)
+  }
+}
+
+function endDemo(): void {
+  demoBegan = 0
+
+  try {
+    demoTimer?.cancel()
+  } catch {
+    // Already gone.
+  }
+
+  demoTimer = undefined
+}
+
 async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<string> {
+  if (isFromPerson) {
+    endDemo()
+  }
+
   // Always: a timer the engine ended would otherwise never start again.
   arm($)
 
@@ -1141,12 +1261,12 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
     return 'No subagents yet. The brief fills in when agents start.'
   }
 
-  if (opened.isPlaced && brief.moreNeeds + brief.moreProblems + brief.moreSince + brief.moreWorking === 0) {
-    // The counts are the mod's own words. The pane beside them holds the rest.
-    return brief.counts
+  if (opened.isPlaced) {
+    // The pane beside it holds the rest.
+    return brief.counts === '' ? brief.title : `${brief.title}: ${brief.counts}`
   }
 
-  // No pane, or more than it had room for: the whole brief, in the answer.
+  // No pane: the whole brief, in the answer.
   return briefText(briefOf(agents, problems, now))
 }
 
@@ -1229,13 +1349,21 @@ async function askAgent($: EngineInterface, rest: string, isFromPerson: boolean)
 }
 
 async function caughtUp($: EngineInterface): Promise<void> {
+  if (demoBegan !== 0) {
+    // Nothing of the person's own was on show, so nothing is marked as seen.
+    endDemo()
+    await tickDemo($)
+
+    return
+  }
+
   try {
     const now = await syncClock($)
     // Up to the look whose brief was on show, and one tick on, so that nothing
     // on show stays. What finished after that look was not there to be seen.
     const seen = (shownAt === 0 ? now : Math.min(now, shownAt)) + 1
 
-    memo = { ...memo, since: seen, lookedAt: seen }
+    memo = { ...memo, since: seen, lookedAt: seen, caughtUpAt: seen }
     await saveMemo($)
 
     const agents = allAgents()
@@ -1267,7 +1395,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'swarm-brief',
         description: 'One short brief on every subagent: who needs you, what looks wrong, what finished',
-        argumentHint: '[agent name] | ask <agent name> <message>',
+        argumentHint: '[agent name] | ask <agent name> <message> | demo',
         // Runs at once while Claude is busy, instead of waiting for the turn to end.
         immediate: true,
       })
@@ -1299,9 +1427,11 @@ export const register: Register = on => {
       const text =
         command.kind === 'open'
           ? await openBrief($, isFromPerson)
-          : command.kind === 'ask'
-            ? await askAgent($, command.rest, isFromPerson)
-            : await showAgent($, command.query)
+          : command.kind === 'demo'
+            ? await playDemo($, isFromPerson)
+            : command.kind === 'ask'
+              ? await askAgent($, command.rest, isFromPerson)
+              : await showAgent($, command.query)
 
       // For the person alone: where the engine allows, the model is not sent it.
       return { text, isTextDisplayOnly: true as const }
@@ -1485,6 +1615,7 @@ export const register: Register = on => {
       columns: e.props.bodyColumns,
       open: await read($, openAtom),
       onToggle: key => toggleLine($, key),
+      detail: detailOf,
     }),
   ).catch(($, e) => {
     const { Text } = $.ui.resolve(e)

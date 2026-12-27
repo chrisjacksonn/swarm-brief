@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import type { Agent, Brief, Finding, Limits, Memo, Problem, Written } from '../types'
+import type { Agent, Brief, Finding, Limits, Memo, Part, Problem } from '../types'
 
-import { briefText, buildBrief, findingFor } from '../hooks/brief'
+import { briefText, buildBrief, findingFor, partNotes, settledNote, stepDetail, swarmMark } from '../hooks/brief'
 import type { BriefInput } from '../hooks/brief'
 import { fingerprint } from '../hooks/written'
 
@@ -85,827 +85,644 @@ function problem(kind: Problem['kind'], who: string[], evidence: string): Proble
 }
 
 /** A finding about the test agents with these names. */
-function finding(who: string[], text: string): Finding {
-  return { agentIds: who.map(idOf), text }
+function finding(who: string[], text: string, over: Partial<Finding> = {}): Finding {
+  return { agentIds: who.map(idOf), text, isOpen: false, isFix: false, ...over }
 }
 
-/** A memo that may leave out what the model was told and the counts it wrote for. */
-type LooseMemo = Omit<Memo, 'told' | 'written'> & {
-  told?: Memo['told']
-  written: (Omit<Written, 'counts'> & { counts?: string }) | null
+const MEMO: Memo = {
+  since: SINCE,
+  lookedAt: SINCE,
+  notified: [],
+  tokens: { calls: 0, input: 0, output: 0 },
+  written: null,
+  writtenFor: null,
+  writeError: null,
+  told: {},
+  finalFor: null,
 }
 
-function memo(over: Partial<LooseMemo> = {}): LooseMemo {
-  return {
-    since: SINCE,
-    lookedAt: SINCE,
-    notified: [],
-    tokens: { calls: 0, input: 0, output: 0 },
-    written: null,
-    writtenFor: null,
-    writeError: null,
-    finalFor: null,
-    ...over,
+/** What the brief is made from. Unless a test says otherwise, the model was told of these agents as they are now. */
+function given(agents: Agent[], findings: Finding[] = [], over: Partial<BriefInput> = {}): BriefInput {
+  const memo: Memo = {
+    ...MEMO,
+    told: Object.fromEntries(agents.map(one => [one.id, fingerprint(one, '')])),
+    written: { at: NOW - MINUTE, read: 'Nearly there.', findings, counts: '' },
   }
+
+  return { agents, swarm: 1, problems: [], memo, limits: LIMITS, now: NOW, ...over }
 }
 
-/** A memo whose written part holds these findings. */
-function written(findings: Finding[], read = 'On track.'): LooseMemo {
-  return memo({ written: { at: NOW - MINUTE, read, findings } })
+/** The same, with some of the memo changed. */
+function remembering(input: BriefInput, memo: Partial<Memo>): BriefInput {
+  return { ...input, memo: { ...input.memo, ...memo } }
 }
 
-/** The whole memo: unless a test says otherwise, the model was told of these agents as they are now. */
-function told(given: LooseMemo, agents: readonly Agent[], counts = ''): Memo {
-  return {
-    ...given,
-    told: given.told ?? Object.fromEntries(agents.map(one => [one.id, fingerprint(one, '')])),
-    written: given.written === null ? null : { counts, ...given.written },
-  }
+const build = (agents: Agent[], findings: Finding[] = [], over: Partial<BriefInput> = {}): Brief =>
+  buildBrief(given(agents, findings, over))
+
+const rows = (parts: readonly Part[]) => parts.map(part => `${part.name}: ${part.text}`)
+const namesOf = (parts: readonly Part[]) => parts.map(part => part.name)
+
+/** Where each part went: `{ look: [...], progress: [...], settled: [...] }`. */
+function groups(brief: Brief) {
+  return { look: namesOf(brief.look), progress: namesOf(brief.progress), settled: namesOf(brief.settled) }
 }
 
-function build(over: Partial<Omit<BriefInput, 'memo'>> & { memo?: LooseMemo } = {}): Brief {
-  const { memo: given = memo(), ...rest } = over
-  const input = { agents: [], swarm: 1, problems: [], limits: LIMITS, now: NOW, ...rest }
-  // Unless a test says otherwise, the read was written for these very counts.
-  const { counts } = buildBrief({ ...input, memo: told(given, input.agents) })
+describe('title and counts', () => {
+  test('agents that share a part are counted on it', () => {
+    const brief = build([
+      finished('build checkout', 5),
+      finished('attack checkout', 3),
+      named('fix checkout', { startedAt: 3000 }),
+      named('build search', { startedAt: 4000 }),
+    ])
 
-  return buildBrief({ ...input, memo: told(given, input.agents, counts) })
-}
+    expect(brief.title).toBe('4 agents on 2 parts')
+    expect(brief.counts).toBe('2 done, 2 working')
+  })
 
-describe('counts', () => {
-  test('the example the brief was asked for comes out word for word', () => {
-    const active = ['pending', 'running', 'waiting'] as const
-    const agents = [
-      ...several(15, i => finished(`done-${i}`, 1)),
-      ...several(7, i => named(`busy-${i}`, { state: active[i % active.length] ?? 'running' })),
-      ...several(2, i => asking(`asker-${i}`, 'wants to run git push', 2)),
-    ]
+  test('with nothing shared it is the agents alone', () => {
+    expect(build([named('alpha'), named('bravo')]).title).toBe('2 agents')
+    expect(build([named('alpha')]).title).toBe('1 agent')
+  })
 
-    expect(build({ agents }).counts).toBe('24 agents: 15 done, 7 working, 2 need you')
+  test('who needs you, failed and stopped are named only when there are some', () => {
+    const brief = build([
+      asking('alpha', 'wants to run git push', 2),
+      asking('bravo', 'asks "Which one?"', 2),
+      finished('charlie', 1, { state: 'failed' }),
+      finished('delta', 1, { state: 'killed' }),
+      finished('echo', 1),
+    ])
+
+    expect(brief.counts).toBe('1 done, 0 working, 2 need you, 1 failed, 1 stopped')
+    expect(build([asking('alpha', 'wants to run git push', 2)]).counts).toBe('0 done, 0 working, 1 needs you')
   })
 
   test('an agent that rests after its turn has done its work, unless the turn broke off', () => {
-    const agents = [
-      finished('scout', 1),
-      named('mate-a', { state: 'idle', endReason: 'answer' }),
-      named('mate-b', { state: 'idle' }),
-      named('mate-c', { state: 'idle', endReason: 'error' }),
-      asking('mate-d', 'wants to run git push', 2, { state: 'idle' }),
-    ]
+    const rest = { state: 'idle' as const, turnEndedAt: NOW - MINUTE }
 
-    // One that waits on the person needs them, whatever else can be said of it.
-    expect(build({ agents }).counts).toBe('5 agents: 3 done, 0 working, 1 needs you, 1 failed')
-  })
-
-  test('a swarm whose agents are all gone says so instead of counting to zero', () => {
-    const agents = [finished('from-before', 1, { swarm: 1 })]
-
-    expect(build({ agents, swarm: 2 }).counts).toBe('No agents running')
-  })
-
-  test('one agent and one ask are singular', () => {
-    const agents = [asking('solo', 'wants to run git push', 1)]
-
-    expect(build({ agents }).counts).toBe('1 agent: 0 done, 0 working, 1 needs you')
-  })
-
-  test('failed and stopped are named only when there are some', () => {
-    const base = [finished('a', 1), named('b')]
-    const failed = named('c', { state: 'failed' })
-    const alsoFailed = named('d', { state: 'failed' })
-    const stopped = named('e', { state: 'killed' })
-
-    expect(build({ agents: base }).counts).toBe('2 agents: 1 done, 1 working, 0 need you')
-    expect(build({ agents: [...base, failed] }).counts).toBe(
-      '3 agents: 1 done, 1 working, 0 need you, 1 failed',
-    )
-    expect(build({ agents: [...base, stopped] }).counts).toBe(
-      '3 agents: 1 done, 1 working, 0 need you, 1 stopped',
-    )
-    expect(build({ agents: [...base, failed, alsoFailed, stopped] }).counts).toBe(
-      '5 agents: 1 done, 1 working, 0 need you, 2 failed, 1 stopped',
+    expect(build([named('alpha', { ...rest, endReason: 'answer' }), named('bravo', { ...rest, endReason: 'error' })]).counts).toBe(
+      '2 agents \u00b7 1 done \u00b7 1 failed',
     )
   })
 
-  test('agents of an older swarm are left out', () => {
-    const agents = [
-      finished('old-done', 50, { swarm: 1 }),
-      named('old-failed', { swarm: 1, state: 'failed' }),
-      finished('new-done', 1, { swarm: 2 }),
-      named('new-busy', { swarm: 2 }),
-    ]
-
-    expect(build({ agents, swarm: 2 }).counts).toBe('2 agents: 1 done, 1 working, 0 need you')
-  })
-
-  test('an ask younger than the limit still counts as working', () => {
-    const ask = { id: 'call-1', what: 'wants to run git push' }
-    const fresh = named('fresh', { asks: [{ ...ask, since: NOW - 9_999 }] })
-    const ripe = named('ripe', { asks: [{ ...ask, since: NOW - 10_000 }] })
-
-    expect(build({ agents: [fresh] }).counts).toBe('1 agent: 0 done, 1 working, 0 need you')
-    expect(build({ agents: [ripe] }).counts).toBe('1 agent: 0 done, 0 working, 1 needs you')
-  })
-
-  test('an agent that ended with an ask still open is done, not waiting', () => {
-    const agents = [asking('gone', 'wants to run git push', 3, { state: 'completed' })]
-
-    expect(build({ agents }).counts).toBe('1 agent: 1 done, 0 working, 0 need you')
+  test('agents of an older swarm are not counted, and a swarm with none left says so', () => {
+    expect(build([named('alpha'), finished('bravo', 60, { swarm: 0 })]).title).toBe('1 agent')
+    expect(build([finished('bravo', 60, { swarm: 0 })])).toMatchObject({ title: 'No agents running', counts: '' })
   })
 
   test('a tracker with no agents says so', () => {
-    expect(build().hasAgents).toBe(false)
-    expect(build({ agents: [named('one')] }).hasAgents).toBe(true)
+    expect(build([]).hasAgents).toBe(false)
+    expect(briefText(build([]))).toBe('No subagents yet.')
   })
 })
 
-describe('needs you', () => {
-  test('a line carries the name, what is asked and for how long', () => {
-    const brief = build({ agents: [asking('dep-scan', 'wants to run git push', 2)] })
+describe('needs a look', () => {
+  test('an ask comes first, then what looks wrong, a bad end and an open problem', () => {
+    const agents = [
+      finished('alpha', 2),
+      finished('bravo', 1, { state: 'failed' }),
+      named('charlie'),
+      asking('delta', 'wants to run git push', 1),
+      asking('echo', 'asks "Drop the table?"', 3),
+    ]
+    const brief = build(agents, [finding(['alpha'], 'Totals are wrong above ten items', { isOpen: true })], {
+      problems: [problem('stalled', ['charlie'], 'quiet for 7m'), problem('failed', ['bravo'], 'ended with an error')],
+    })
 
-    expect(brief.needs).toEqual([{ who: 'dep-scan', text: 'wants to run git push (2m)' }])
-    expect(brief.moreNeeds).toBe(0)
+    expect(rows(brief.look)).toEqual([
+      'echo: asks "Drop the table?" (3m)',
+      'delta: wants to run git push (1m)',
+      'charlie: stalled, quiet for 7m',
+      'bravo: failed, ended with an error',
+      'alpha: Totals are wrong above ten items',
+    ])
+    expect(brief.progress).toEqual([])
+    expect(brief.settled).toEqual([])
   })
 
-  test('the longest wait comes first, and each ask of an agent gets a line', () => {
-    const twice = named('migrator', {
-      asks: [
-        { id: 'call-1', what: 'asks "Drop the table?"', since: NOW - 5 * MINUTE },
-        { id: 'call-2', what: 'wants to run npm publish', since: NOW - 30_000 },
+  test('an ask younger than the limit, or of an agent that ended, is nothing to look at', () => {
+    const fresh = named('alpha', { asks: [{ id: 'call', what: 'wants to run ls', since: NOW - 2000 }] })
+    const ended = finished('bravo', 1, { asks: [{ id: 'call', what: 'wants to run ls', since: NOW - 5 * MINUTE }] })
+
+    expect(groups(build([fresh, ended]))).toEqual({ look: [], progress: ['alpha'], settled: ['bravo'] })
+  })
+
+  test('a part is there once, whatever else its agents do, and says how many of them it is about', () => {
+    const brief = build(
+      [
+        finished('build checkout', 6),
+        named('attack checkout (1)', { startedAt: 2000 }),
+        asking('attack checkout (2)', 'wants to run npm test', 2, { startedAt: 3000 }),
       ],
-    })
-    const once = asking('dep-scan', 'wants to run git push', 3)
+      [],
+      { problems: [problem('stalled', ['attack checkout (1)'], 'quiet for 7m')] },
+    )
 
-    expect(build({ agents: [once, twice] }).needs).toEqual([
-      { who: 'migrator', text: 'asks "Drop the table?" (5m)' },
-      { who: 'dep-scan', text: 'wants to run git push (3m)' },
-      { who: 'migrator', text: 'wants to run npm publish (<1m)' },
+    expect(groups(brief)).toEqual({ look: ['checkout'], progress: [], settled: [] })
+    expect(brief.look[0]?.text).toBe('attack 2: wants to run npm test (2m) (+1 more)')
+    expect(brief.look[0]?.steps.map(step => step.who)).toEqual(['build', 'attack 1', 'attack 2'])
+  })
+
+  test('a clash shows on every part it is about, each with the other name', () => {
+    const brief = build([named('alpha'), named('bravo')], [], {
+      problems: [problem('clashing', ['alpha', 'bravo'], 'both edited src/app.ts')],
+    })
+
+    expect(rows(brief.look)).toEqual([
+      'alpha: clashing with bravo, both edited src/app.ts\u2026',
+      'bravo: clashing with alpha, both edited src/app.ts\u2026',
     ])
   })
 
-  test('every one is listed, and only a huge swarm is counted on', () => {
-    const agents = (count: number) => several(count, i => asking(`asker-${i}`, 'wants to run git push', 100 - i))
-    const brief = build({ agents: agents(12) })
-
-    expect(brief.needs).toHaveLength(12)
-    expect(brief.needs[0]?.who).toBe('asker-0')
-    expect(brief.moreNeeds).toBe(0)
-    expect(build({ agents: agents(45) }).needs).toHaveLength(40)
-    expect(build({ agents: agents(45) }).moreNeeds).toBe(5)
-  })
-
-  test('a fresh ask and an ended agent get no line', () => {
-    const fresh = named('fresh', {
-      asks: [{ id: 'call-1', what: 'wants to run git push', since: NOW - 9_999 }],
-    })
-    const gone = asking('gone', 'wants to run git push', 3, { state: 'killed' })
-    const brief = build({ agents: [fresh, gone] })
-
-    expect(brief.needs).toEqual([])
-    expect(brief.moreNeeds).toBe(0)
-  })
-
-  test('an agent of an older swarm that still waits gets its line', () => {
-    const agents = [
-      asking('straggler', 'wants to run git push', 4, { swarm: 1 }),
-      named('newcomer', { swarm: 2 }),
-    ]
-
-    expect(build({ agents, swarm: 2 }).needs).toEqual([
-      { who: 'straggler', text: 'wants to run git push (4m)' },
-    ])
+  test('a problem about an agent nobody holds any more is skipped', () => {
+    expect(build([named('alpha')], [], { problems: [problem('stalled', ['gone'], 'quiet for 7m')] }).look).toEqual([])
   })
 })
 
-describe('looks wrong', () => {
-  test('two agents share a line, and the evidence follows the word', () => {
-    const problems = [problem('clashing', ['api', 'web'], 'both edited src/app.ts within 2m')]
-    const brief = build({ agents: [named('api'), named('web')], problems })
+describe('a bad end', () => {
+  const stopped = finished('attack search', 6, { state: 'killed', startedAt: NOW - 20 * MINUTE })
+  const problems = [problem('stopped', ['attack search'], 'stopped before it answered')]
 
-    expect(brief.problems).toEqual([
-      { who: 'api + web', text: 'clashing, both edited src/app.ts within 2m' },
-    ])
-    expect(brief.moreProblems).toBe(0)
+  test('needs a look while nobody took over', () => {
+    // Alone on its part, it goes by its own name.
+    expect(groups(build([stopped], [], { problems })).look).toEqual(['attack search'])
   })
 
-  test('each kind of problem has its own word, in the order given', () => {
-    const agents = [
-      named('a', { state: 'failed', endedAt: NOW - MINUTE }),
-      named('b', { state: 'killed', endedAt: NOW - MINUTE }),
-      named('c'),
-      named('d'),
-    ]
-    const problems = [
-      problem('looping', ['d'], 'ran npm test 5 times with the same input'),
-      problem('failed', ['a'], 'ended on an error: rate limited'),
-      problem('stopped', ['b'], 'was stopped before it answered'),
-      problem('stalled', ['c'], 'quiet for 7m with no tool running'),
-    ]
+  test('does not once another agent of the part began after it, at work or done', () => {
+    const next = { startedAt: NOW - 5 * MINUTE }
 
-    const brief = build({ agents, problems })
-
-    expect(brief.problems).toEqual([
-      { who: 'd', text: 'looping, ran npm test 5 times with the same input' },
-      { who: 'a', text: 'failed, ended on an error: rate limited' },
-      { who: 'b', text: 'stopped early, was stopped before it answered' },
-      { who: 'c', text: 'stalled, quiet for 7m with no tool running' },
-    ])
-    expect(brief.moreProblems).toBe(0)
+    expect(groups(build([stopped, named('attack search (2)', next)], [], { problems }))).toMatchObject({
+      look: [],
+      progress: ['search'],
+    })
+    expect(groups(build([stopped, finished('attack search (2)', 1, next)], [], { problems }))).toMatchObject({
+      look: [],
+      settled: ['search'],
+    })
   })
 
-  test('one pair clashing on several files is one line that says how many more', () => {
-    const agents = [named('lint-fixer'), named('type-cleanup'), named('docs')]
-    const problems = [
-      problem('clashing', ['type-cleanup', 'lint-fixer'], 'both edited src/a.ts'),
-      problem('clashing', ['type-cleanup', 'lint-fixer'], 'both edited src/b.ts'),
-      problem('clashing', ['type-cleanup', 'lint-fixer'], 'both edited src/c.ts'),
-      problem('clashing', ['docs', 'lint-fixer'], 'both edited README.md'),
-    ]
-    const brief = build({ agents, problems })
+  test('still does when the other one was there all along, or ended badly too', () => {
+    const beside = finished('build search', 2, { startedAt: NOW - 20 * MINUTE })
+    const alsoStopped = finished('attack search (2)', 1, { state: 'killed', startedAt: NOW - 5 * MINUTE })
 
-    expect(brief.problems).toEqual([
-      { who: 'lint-fixer + type-cleanup', text: 'clashing, both edited src/a.ts and 2 more files' },
-      { who: 'docs + lint-fixer', text: 'clashing, both edited README.md' },
-    ])
-    expect(brief.moreProblems).toBe(0)
-  })
-
-  test('a failure the person has already seen is left out, a stall stays', () => {
-    const agents = [
-      named('seen', { state: 'failed', endedAt: SINCE - 1 }),
-      named('seen-too', { state: 'killed', endedAt: SINCE - MINUTE }),
-      named('unseen', { state: 'failed', endedAt: SINCE }),
-      named('no-end', { state: 'failed' }),
-      named('quiet', { lastActivityAt: SINCE - 30 * MINUTE }),
-    ]
-    const problems = [
-      problem('failed', ['seen'], 'ended on an error'),
-      problem('stopped', ['seen-too'], 'was stopped before it answered'),
-      problem('failed', ['unseen'], 'ended on an error'),
-      problem('failed', ['no-end'], 'ended on an error'),
-      problem('stalled', ['quiet'], 'quiet for 38m with no tool running'),
-    ]
-
-    expect(build({ agents, problems }).problems).toEqual([
-      { who: 'unseen', text: 'failed, ended on an error' },
-      { who: 'quiet', text: 'stalled, quiet for 38m with no tool running' },
-    ])
-  })
-
-  test('every one is listed, and only a huge swarm is counted on', () => {
-    const names = several(43, i => named(`stuck-${i}`)).map(one => one.name ?? '')
-    const agents = names.map(name => named(name))
-    const problems = names.map(name => problem('stalled', [name], 'quiet for 7m with no tool running'))
-    const brief = build({ agents, problems })
-
-    expect(brief.problems.map(line => line.who)).toEqual(names.slice(0, 40))
-    expect(brief.moreProblems).toBe(3)
-  })
-
-  test('a problem about an agent the tracker does not hold is skipped', () => {
-    const problems = [
-      problem('stalled', ['ghost'], 'quiet for 7m with no tool running'),
-      problem('clashing', ['api', 'ghost'], 'both edited src/app.ts within 2m'),
-      problem('looping', [], 'ran npm test 5 times with the same input'),
-      problem('stalled', ['api'], 'quiet for 9m with no tool running'),
-    ]
-    const brief = build({ agents: [named('api')], problems })
-
-    expect(brief.problems).toEqual([{ who: 'api', text: 'stalled, quiet for 9m with no tool running' }])
-    expect(brief.moreProblems).toBe(0)
+    expect(groups(build([stopped, beside], [], { problems })).look).toEqual(['search'])
+    expect(groups(build([stopped, alsoStopped], [], { problems })).look).toEqual(['search'])
   })
 })
 
-describe('since you last looked', () => {
-  test('the title says how long ago the person looked', () => {
-    const agents = [finished('scout', 3)]
+describe('a problem an agent reported', () => {
+  const attack = finished('attack checkout', 6, { startedAt: NOW - 20 * MINUTE })
+  const found = finding(['attack checkout'], 'Totals are wrong above ten items', { isOpen: true })
 
-    expect(build({ agents }).sinceTitle).toBe('Since you last looked (8m ago)')
-    expect(
-      build({ agents: [finished('scout', 3)], memo: memo({ since: NOW - 125 * MINUTE }) }).sinceTitle,
-    ).toBe('Since you last looked (2h 5m ago)')
+  test('is open until an agent of the same part that finished later fixed it', () => {
+    const fix = finished('fix checkout', 1, { startedAt: NOW - 5 * MINUTE })
+
+    expect(groups(build([attack], [found])).look).toEqual(['attack checkout'])
+    expect(groups(build([attack, fix], [found, finding(['fix checkout'], 'Totals add up now', { isFix: true })]))).toEqual({
+      look: [],
+      progress: [],
+      settled: ['checkout'],
+    })
   })
 
-  test('there is no title while nothing finished, so the brief does not change with the clock', () => {
-    expect(build().sinceTitle).toBe('')
-    expect(build({ now: NOW + 30 * MINUTE })).toEqual(build())
+  test('stays open when the later one found nothing, fixed another part, or finished before it', () => {
+    const later = finished('attack checkout (2)', 1, { startedAt: NOW - 5 * MINUTE })
+    const elsewhere = finished('fix search', 1, { startedAt: NOW - 5 * MINUTE })
+    const alone = ['attack checkout']
+    const before = finished('fix checkout', 9, { startedAt: NOW - 20 * MINUTE })
+    const look = (other: Agent, said: Finding) => groups(build([attack, other], [found, said])).look
+
+    expect(look(later, finding(['attack checkout (2)'], 'Nothing new'))).toEqual(['checkout'])
+    expect(look(elsewhere, finding(['fix search'], 'Search is quick now', { isFix: true }))).toEqual(alone)
+    expect(look(before, finding(['fix checkout'], 'Rounding is right now', { isFix: true }))).toEqual(['checkout'])
   })
 
-  test('with no written part each finished agent gets the first line of its answer', () => {
+  test('a partial fix settles the first one and leaves its own', () => {
+    const fix = finished('fix checkout', 1, { startedAt: NOW - 5 * MINUTE })
+    const brief = build([attack, fix], [found, finding(['fix checkout'], 'Totals fixed, tax still off', { isOpen: true, isFix: true })])
+
+    expect(rows(brief.look)).toEqual(['checkout: Totals fixed, tax still off\u2026'])
+  })
+
+  test('is in progress while somebody who started after it is on it, and needs a look otherwise', () => {
+    const fixing = named('fix checkout', { startedAt: NOW - 5 * MINUTE })
+    const beside = named('attack checkout (2)', { startedAt: NOW - 20 * MINUTE })
+
+    expect(groups(build([attack, fixing], [found]))).toMatchObject({ look: [], progress: ['checkout'] })
+    expect(groups(build([attack, beside], [found]))).toMatchObject({ look: ['checkout'], progress: [] })
+  })
+
+  test('two agents with one finding do not settle each other', () => {
+    const agents = [attack, finished('attack checkout (2)', 6)]
+    const both = finding(['attack checkout', 'attack checkout (2)'], 'Half fixed', { isOpen: true, isFix: true })
+
+    expect(groups(build(agents, [both])).look).toEqual(['checkout'])
+  })
+
+  test('says nothing any more once the agent answered again', () => {
+    const input = given([attack], [found])
+
+    expect(buildBrief(remembering(input, { told: { [attack.id]: 'an older answer' } })).look).toEqual([])
+  })
+})
+
+describe('the strip and the marks', () => {
+  test('one block per agent of the swarm, by how it is doing', () => {
+    const brief = build(
+      [
+        finished('alpha', 1),
+        finished('bravo', 1),
+        finished('charlie', 1, { state: 'failed' }),
+        named('delta'),
+        named('echo'),
+        asking('foxtrot', 'wants to run git push', 2),
+        finished('older', 60, { swarm: 0 }),
+      ],
+      [],
+      { problems: [problem('looping', ['delta'], 'made the same call 4 times')] },
+    )
+
+    expect(brief.strip).toEqual({ done: 2, needs: 1, wrong: 2, working: 1 })
+  })
+
+  test('a row is marked by its most pressing trouble, and so is each agent in it', () => {
     const agents = [
-      finished('scout', 3, { answer: '\n**Found** two unused packages.\n\nDetails follow.' }),
-      finished('silent', 2),
-      finished('blank', 1, { answer: ' \n\n' }),
+      finished('attack checkout', 6, { startedAt: NOW - 20 * MINUTE }),
+      named('alpha'),
+      asking('bravo', 'wants to run git push', 2),
+      finished('charlie', 1),
+      named('delta'),
     ]
-    const brief = build({ agents })
+    const brief = build(agents, [finding(['attack checkout'], 'Totals are wrong', { isOpen: true })], {
+      problems: [problem('stalled', ['alpha'], 'quiet for 7m')],
+    })
 
-    expect(brief.since).toEqual([
-      { who: 'blank', text: 'finished' },
-      { who: 'silent', text: 'finished' },
-      expect.objectContaining({ who: 'scout', text: 'Found two unused packages.' }),
+    expect(brief.look.map(part => [part.name, part.mark])).toEqual([
+      ['bravo', 'needs'],
+      ['alpha', 'wrong'],
+      ['attack checkout', 'needs'],
     ])
-    expect(brief.moreSince).toBe(0)
+    expect(brief.progress.map(part => part.mark)).toEqual(['working'])
+    expect(brief.settled.map(part => part.mark)).toEqual(['done'])
+    expect(brief.look.flatMap(part => part.steps.map(step => step.mark))).toEqual(['needs', 'wrong', 'needs'])
+  })
+})
+
+describe('when the swarm is over', () => {
+  const start = { startedAt: NOW - 15 * MINUTE }
+  const over = [
+    finished('build checkout', 6, { ...start, edited: { '/repo/a.ts': 1, '/repo/b.ts': 1 } }),
+    finished('fix checkout', 1, { startedAt: NOW - 5 * MINUTE, edited: { '/repo/b.ts': 2, '/repo/c.ts': 2 } }),
+    finished('alpha', 3, { ...start, state: 'failed' }),
+  ]
+  const problems = [problem('failed', ['alpha'], 'no test database')]
+
+  test('it says how long it took, how it came out and what is left', () => {
+    const brief = build(over, [], { problems })
+
+    expect(brief).toMatchObject({
+      isOver: true,
+      title: 'Swarm finished in 14m',
+      counts: '3 agents on 2 parts \u00b7 2 done \u00b7 1 failed \u00b7 3 files edited',
+    })
+    expect(rows(brief.look)).toEqual(['alpha: failed, no test database'])
+    expect(briefText(brief)).toMatch(/Left for you:\n {2}alpha: failed/)
   })
 
-  test('the newest comes first, whether a finding or an answer speaks for it', () => {
-    const agents = [finished('last', 1), finished('first', 6), finished('middle', 4)]
-    const findings = [finding(['middle'], 'The cache is never cleared.')]
+  test('files are only counted when every edit was heard', () => {
+    expect(build(over, [], { problems, isRejoined: true }).counts).toBe('3 agents on 2 parts \u00b7 2 done \u00b7 1 failed')
+  })
 
-    expect(build({ agents }).since.map(line => line.who)).toEqual(['last', 'middle', 'first'])
-    expect(build({ agents, memo: written(findings) }).since.map(line => line.who)).toEqual([
-      'last',
-      'middle',
-      'first',
+  test('it is not over while anybody works or waits', () => {
+    expect(build([...over, named('bravo')]).isOver).toBe(false)
+    expect(build([...over, asking('bravo', 'wants to run ls', 2)]).isOver).toBe(false)
+  })
+
+  test('a swarm that was stopped did not finish', () => {
+    expect(build([finished('alpha', 1, { startedAt: NOW - 90_000, state: 'killed' })]).title).toBe('Swarm stopped after less than a minute')
+  })
+})
+
+describe('Caught up', () => {
+  const agents = [
+    finished('alpha', 4),
+    finished('bravo', 4, { state: 'failed' }),
+    asking('charlie', 'wants to run git push', 6),
+    named('delta'),
+  ]
+  const problems = [problem('failed', ['bravo'], 'ended with an error'), problem('stalled', ['delta'], 'quiet for 7m')]
+  const input = given(agents, [finding(['alpha'], 'Totals are wrong', { isOpen: true })], { problems })
+
+  test('settles what had ended by then, and keeps what still waits or is stuck', () => {
+    expect(groups(buildBrief(input)).look).toEqual(['charlie', 'delta', 'bravo', 'alpha'])
+    expect(groups(buildBrief(remembering(input, { caughtUpAt: NOW - 2 * MINUTE })))).toEqual({
+      look: ['charlie', 'delta'],
+      progress: [],
+      settled: ['alpha', 'bravo'],
+    })
+  })
+
+  test('does not settle what ended after it', () => {
+    expect(groups(buildBrief(remembering(input, { caughtUpAt: NOW - 5 * MINUTE }))).look).toHaveLength(4)
+  })
+})
+
+describe('in progress', () => {
+  const at = (minutes: number) => ({ startedAt: NOW - minutes * MINUTE })
+
+  test('a few parts say what each is doing, the longest at it first', () => {
+    const brief = build([
+      named('build checkout', { ...at(4), doing: { what: 'reading the TLS tests', at: NOW } }),
+      named('build search', { ...at(12), doing: { what: 'running npm test', at: NOW } }),
+      named('alpha', { ...at(1), doing: { what: 'reading docs/a.md', at: NOW } }),
+    ])
+
+    expect(rows(brief.progress)).toEqual([
+      'search: running npm test (build, 12m)',
+      'checkout: reading the TLS tests (build, 4m)',
+      'alpha: reading docs/a.md (1m)',
     ])
   })
 
-  test('a finding about several agents stands where the last of them finished', () => {
-    const agents = [finished('early', 7), finished('between', 4), finished('late', 1)]
-    const findings = [finding(['early', 'late'], 'The auth token check is skipped.')]
+  test('one line stands for all of them: how many, and who has been at it the longest', () => {
+    const brief = build([
+      named('build checkout', at(4)),
+      named('attack checkout', at(3)),
+      named('build search', at(12)),
+      // Waits on the person, so it is not among the ones that are fine.
+      asking('alpha', 'wants to run git push', 2, at(30)),
+    ])
 
-    expect(build({ agents, memo: written(findings) }).since.map(line => line.who)).toEqual([
-      'early + late',
-      'between',
+    expect(brief.healthy).toBe('3 working fine  longest: search, 12m')
+    expect(build([finished('alpha', 1)]).healthy).toBe('')
+  })
+
+  test('several at work on one part are one row', () => {
+    const brief = build([named('attack checkout (1)', at(9)), named('attack checkout (2)', at(3))])
+
+    expect(brief.progress[0]?.text).toMatch(/\(attack 1, 9m, \+1 more\)$/)
+  })
+
+  test('an agent that waits on its own background work says so', () => {
+    expect(build([named('alpha', { ...at(2), state: 'waiting' })]).progress[0]?.text).toBe(
+      'waiting on its own background work (2m)',
+    )
+  })
+})
+
+describe('settled', () => {
+  test('says the latest that came out of each part, the newest first', () => {
+    const brief = build(
+      [
+        finished('build checkout', 7, { answer: 'Built it.' }),
+        finished('fix checkout', 3, { answer: 'Long story.' }),
+        finished('alpha', 1, { answer: '## Four packages are behind' }),
+        finished('bravo', 2),
+      ],
+      [finding(['fix checkout'], 'Totals add up now', { isFix: true })],
+    )
+
+    expect(rows(brief.settled)).toEqual([
+      'alpha: Four packages are behind',
+      'bravo: finished',
+      'checkout: Totals add up now\u2026',
     ])
   })
 
-  test('two agents that found the same thing share one line', () => {
-    const agents = [finished('api', 5, { answer: 'The token check is skipped.' }), finished('web', 3)]
-    const findings = [finding(['api', 'web'], 'Both found the auth token check\nis skipped.')]
+  test('what finished since the person last looked is new', () => {
+    const brief = build([finished('alpha', 1), finished('bravo', 60), finished('charlie', 2)])
 
-    expect(build({ agents, memo: written(findings) }).since).toEqual([
-      expect.objectContaining({ who: 'api + web', text: 'Both found the auth token check is skipped.' }),
-    ])
-  })
-
-  test('an agent the findings do not cover falls back to its own line', () => {
-    const agents = [
-      finished('api', 5),
-      finished('web', 4),
-      finished('docs', 3, { answer: 'Rewrote the install guide.' }),
-    ]
-    const findings = [finding(['web', 'api'], 'The auth token check is skipped.')]
-
-    expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'docs', text: 'Rewrote the install guide.' },
-      { who: 'web + api', text: 'The auth token check is skipped.' },
-    ])
-  })
-
-  test('an agent appears once, and a finding left with nobody is skipped', () => {
-    const agents = [finished('api', 5), finished('web', 4), named('busy')]
-    const findings = [
-      finding(['api', 'api'], 'The auth token check is skipped.'),
-      finding(['api', 'web'], 'The session cookie is not renewed.'),
-      finding(['api', 'busy', 'ghost'], 'Nobody here has finished.'),
-    ]
-
-    expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'web', text: 'The session cookie is not renewed.' },
-      { who: 'api', text: 'The auth token check is skipped.' },
-    ])
+    expect(brief.settled.map(part => part.isNew)).toEqual([true, true, false])
+    expect(settledNote(brief.settled)).toBe('3 parts, 2 new')
+    expect(settledNote(brief.settled.slice(2))).toBe('1 part')
   })
 
   test('"unclear" does not hide what an agent did answer', () => {
-    const agents = [finished('api', 5, { answer: 'Found 3 issues in src/api.ts.' }), finished('nap', 4)]
-    const findings = [finding(['api'], 'unclear'), finding(['nap'], 'Unclear.')]
+    const agents = [finished('alpha', 1, { answer: 'Four packages are behind' }), finished('bravo', 2)]
 
-    // The one with no words of its own keeps the model's.
-    expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'nap', text: 'Unclear.' },
-      { who: 'api', text: 'Found 3 issues in src/api.ts.' },
+    expect(rows(build(agents, [finding(['alpha', 'bravo'], 'unclear')]).settled)).toEqual([
+      'alpha: Four packages are behind',
+      'bravo: unclear',
     ])
   })
 
-  test('a finding about an earlier answer gives way to the newer answer', () => {
-    const before = finished('dep-scan', 5, { answer: 'Only lodash is outdated.' })
-    const after = finished('dep-scan', 1, { answer: 'Upgrade to lodash 4.17.21.' })
-    // What the model knows is the first answer.
-    const known = told(written([finding(['dep-scan'], 'Only lodash is behind.')]), [before])
+  test('an agent of an older swarm is only there while it is news or at work', () => {
+    const old = { swarm: 0 }
 
-    expect(build({ agents: [before], memo: known }).since).toEqual([
-      { who: 'dep-scan', text: 'Only lodash is behind.', full: 'Only lodash is behind.\nOnly lodash is outdated.' },
-    ])
-    expect(findingFor(before, known)).toBe('Only lodash is behind.')
-
-    // Asked a follow-up, it answered again, and the model has not been told yet.
-    expect(build({ agents: [after], memo: known }).since).toEqual([
-      { who: 'dep-scan', text: 'Upgrade to lodash 4.17.21.' },
-    ])
-    expect(findingFor(after, known)).toBeNull()
-  })
-
-  test("a teammate's finished turn is listed while it rests, and not once it is back at work", () => {
-    const resting = named('mate', { state: 'idle', turnEndedAt: NOW - MINUTE, answer: 'The parser is ported.' })
-
-    expect(build({ agents: [resting] }).since).toEqual([{ who: 'mate', text: 'The parser is ported.' }])
-    expect(build({ agents: [{ ...resting, state: 'running' }] }).since).toEqual([])
-    expect(build({ agents: [{ ...resting, turnEndedAt: SINCE - 1 }] }).since).toEqual([])
-  })
-
-  test('a finding with no words covers nobody', () => {
-    const agents = [finished('api', 5, { answer: 'Fixed the retry loop.' })]
-    const findings = [finding(['api'], ' \n ')]
-
-    expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'api', text: 'Fixed the retry loop.' },
-    ])
-  })
-
-  test('an agent that finished before the person looked is left out', () => {
-    const agents = [
-      named('before', { state: 'completed', endedAt: SINCE - 1 }),
-      named('at', { state: 'completed', endedAt: SINCE }),
-      // With no end time on record, the last thing it was seen doing stands in.
-      named('no-end', { state: 'completed', lastActivityAt: SINCE - 1 }),
-    ]
-    const findings = [finding(['before'], 'Old news.')]
-
-    expect(build({ agents, memo: written(findings) }).since).toEqual([{ who: 'at', text: 'finished' }])
-  })
-
-  test('an agent of an older swarm that finished since is still listed', () => {
-    const agents = [
-      finished('old-swarm', 2, { swarm: 1, answer: 'Late result.' }),
-      named('newcomer', { swarm: 2 }),
-    ]
-    const brief = build({ agents, swarm: 2 })
-
-    expect(brief.since).toEqual([{ who: 'old-swarm', text: 'Late result.' }])
-    expect(brief.counts).toBe('1 agent: 0 done, 1 working, 0 need you')
-  })
-
-  test('failed and stopped agents are not listed as finished', () => {
-    const agents = [
-      named('broke', { state: 'failed', endedAt: NOW - MINUTE, answer: 'Could not finish.' }),
-      named('cut', { state: 'killed', endedAt: NOW - MINUTE }),
-      named('busy'),
-    ]
-    const findings = [finding(['broke', 'cut', 'busy'], 'Nothing finished.')]
-
-    expect(build({ agents, memo: written(findings) }).since).toEqual([])
-  })
-
-  test('every one is listed, and only a huge swarm is counted on', () => {
-    const agents = (count: number) => several(count, i => finished(`done-${i}`, 7))
-    const findings = [finding(['done-4', 'done-5'], 'The cache is never cleared.')]
-    const brief = build({ agents: agents(12), memo: written(findings) })
-
-    expect(brief.since).toHaveLength(11)
-    expect(brief.moreSince).toBe(0)
-    expect(build({ agents: agents(45) }).since).toHaveLength(40)
-    expect(build({ agents: agents(45) }).moreSince).toBe(5)
-  })
-})
-
-describe('what an opened line says', () => {
-  const full = (lines: readonly { full?: string }[]) => lines.map(line => line.full)
-
-  test('a finished agent says its whole answer, and only when that is more', () => {
-    const agents = [
-      finished('long', 1, { answer: '# Prices\n\nA gateway is $0.045 per hour.\n- Data is $0.045 per GB' }),
-      finished('short', 2, { answer: 'All good.' }),
-    ]
-
-    expect(full(build({ agents }).since)).toEqual([
-      'Prices\nA gateway is $0.045 per hour.\n- Data is $0.045 per GB',
-      undefined,
-    ])
-  })
-
-  test('a name that had to be cut is there in full, and one that fits is not repeated', () => {
-    const long = 'Get Aurora and RDS durability quotes'
-    const other = 'Check AWS quotes on durability claims'
-    const agents = [named(long), named('docs'), finished(other, 1), finished('b', 1), finished('c', 1)]
-    const memo = written([finding([other, 'b', 'c'], 'All quotes are exact.')])
-    const brief = build({ agents, memo, problems: [problem('clashing', ['docs', long], 'both edited a.ts')] })
-
-    expect(brief.problems[0]).toMatchObject({
-      who: 'Get Aurora and RDS durabili\u2026 + docs',
-      fullWho: `${long} + docs`,
+    expect(groups(build([named('alpha'), finished('bravo', 60, old), finished('charlie', 1, old), named('delta', old)]))).toEqual({
+      look: [],
+      progress: ['alpha', 'delta'],
+      settled: ['charlie'],
     })
-    expect(brief.since[0]).toMatchObject({ fullWho: `${other} + b + c`, text: 'All quotes are exact.' })
-    expect(build({ agents: [named(long)] }).working[0]?.fullWho).toBe(long)
-    expect(build({ agents: [named('docs')] }).working[0]?.fullWho).toBeUndefined()
-  })
-
-  test('a finding stands above the answer it sums up', () => {
-    const agents = [finished('a', 1, { answer: '# Quotes\n- One is exact.\n- Two is exact.' }), finished('b', 2, { answer: 'OK' })]
-    const memo = written([finding(['a'], 'Both quotes are exact.'), finding(['b'], 'It works.')])
-
-    expect(full(build({ agents, memo }).since)).toEqual([
-      'Both quotes are exact.\nQuotes\n- One is exact.\n- Two is exact.',
-      undefined,
-    ])
-  })
-
-  test('a finding about several agents opens to what each of them said', () => {
-    const agents = [finished('a', 1, { answer: 'One.\nTwo.' }), finished('b', 1, { answer: 'Three.\nFour.' })]
-    const memo = written([finding(['a', 'b'], 'Both agree.')])
-
-    expect(build({ agents, memo }).since).toEqual([
-      { who: 'a + b', text: 'Both agree.', full: 'Both agree.\n- a: One.\n- b: Three.' },
-    ])
-  })
-
-  test('an agent at work says its whole command, and an ask its whole question', () => {
-    const long = `Check ${'every single target '.repeat(10)}`.trim()
-    const agents = [
-      named('busy', { doing: { what: long, at: NOW - 1000 } }),
-      asking('asker', 'wants to run git push', 2, {
-        asks: [{ id: 'c1', what: 'wants to run git pu\u2026', full: `wants to run ${long}`, since: NOW - 2 * MINUTE }],
-      }),
-    ]
-    const brief = build({ agents })
-
-    expect(brief.working[0]?.text.length).toBe(110)
-    expect(full(brief.working)).toEqual([long])
-    expect(full(brief.needs)).toEqual([`wants to run ${long} (2m)`])
-    // The printed brief keeps to the short lines.
-    expect(briefText(brief)).not.toContain(long)
   })
 })
 
-describe('working on', () => {
-  const call = (summary: string, minutes: number) => ({
-    id: `call-${summary}`,
-    tool: 'Bash',
-    sig: summary,
-    summary,
-    startedAt: NOW - minutes * MINUTE,
+describe('what an opened row says', () => {
+  const detail = (agent: Agent, findings: Finding[] = [], over: Partial<BriefInput> = {}) =>
+    stepDetail(agent, given([agent], findings, over))
+
+  test('a finding stands above the whole answer, and is not said twice', () => {
+    const agent = finished('alpha', 1, { answer: 'All 40 quotes match.\n\n- One.\n- Two.' })
+
+    expect(detail(agent, [finding(['alpha'], 'Every quote checks out')])).toBe(
+      'Every quote checks out\nAll 40 quotes match.\n- One.\n- Two.',
+    )
+    expect(detail(agent, [finding(['alpha'], 'All 40 quotes match')])).toBe('All 40 quotes match.\n- One.\n- Two.')
+    expect(build([agent]).settled[0]?.steps[0]?.hasMore).toBe(true)
   })
 
-  test('says what each agent at work is doing, in the order they started', () => {
+  test('an ask says its whole question, then what the agent is doing', () => {
+    const agent = named('alpha', {
+      asks: [{ id: 'call', what: 'wants to run git\u2026', full: 'wants to run git push origin main', since: NOW - MINUTE }],
+      doing: { what: 'pushing the branch', at: NOW },
+    })
+
+    expect(detail(agent)).toBe('wants to run git push origin main (1m)\npushing the branch')
+  })
+
+  test('a failure that quotes the last words does not say them twice', () => {
+    const agent = finished('alpha', 1, { state: 'failed', answer: 'No test database is running.\nStart one first.' })
+    const problems = [problem('failed', ['alpha'], 'No test database is running')]
+
+    expect(detail(agent, [], { problems })).toBe('failed, No test database is running\nStart one first.')
+  })
+
+  test('a short answer has nothing more to say, so its row cannot be opened', () => {
+    const part = build([finished('alpha', 1, { answer: 'Four packages are behind.' })]).settled[0]
+
+    expect(part?.steps[0]).toMatchObject({ text: 'Four packages are behind.', hasMore: false })
+    expect(part?.text).toBe('Four packages are behind.')
+  })
+
+  test('a long line is cut to a few words and ends in an ellipsis', () => {
+    const agent = named('alpha', { doing: { what: 'Work out when each write was confirmed, lost or left unknown', at: NOW } })
+    const step = build([agent]).progress[0]?.steps[0]
+
+    expect(step?.text.split(' ').length).toBeLessThanOrEqual(8)
+    expect(step?.text).toMatch(/\u2026$/)
+  })
+})
+
+describe('the summary', () => {
+  const agents = [named('alpha'), finished('bravo', 1)]
+  /** The input as it is right after the model wrote its summary of it. */
+  const justWritten = (input: BriefInput): BriefInput => {
+    const { counts } = buildBrief(input)
+
+    return {
+      ...input,
+      memo: { ...input.memo, written: { at: NOW - MINUTE, read: 'Nearly there.', findings: [], counts, mark: swarmMark(input) } },
+    }
+  }
+
+  test('is the one the model wrote while the same parts need a look', () => {
+    expect(buildBrief(justWritten(given(agents))).summary).toBe('Nearly there.')
+  })
+
+  test('gives way to a plain one as soon as that changes, or it is long out of date', () => {
+    const written = justWritten(given(agents))
+    const stuck = { ...written, problems: [problem('stalled', ['alpha'], 'quiet for 7m')] }
+
+    expect(buildBrief(stuck).summary).toBe('Still going, but alpha needs a look.')
+    expect(buildBrief({ ...written, isWrittenCurrent: false }).summary).toBe('Nearly there.')
+    expect(buildBrief({ ...written, isWrittenCurrent: false, now: NOW + 5 * MINUTE }).summary).toBe(
+      'Going fine so far. Nothing needs you or looks wrong.',
+    )
+    // New agents make it old as well.
+    expect(buildBrief({ ...written, agents: [...agents, named('charlie')], now: NOW + 5 * MINUTE }).summary).toMatch(/^Going fine/)
+    // Left alone it stays true, however old it is.
+    expect(buildBrief({ ...written, now: NOW + 50 * MINUTE }).summary).toBe('Nearly there.')
+  })
+
+  test('a plain one is there before the model wrote any', () => {
+    const plain = (some: Agent[], over: Partial<BriefInput> = {}) =>
+      buildBrief(remembering(given(some, [], over), { written: null })).summary
+    const failed = ['alpha', 'bravo', 'charlie', 'delta']
+
+    expect(plain(agents)).toBe('Going fine so far. Nothing needs you or looks wrong.')
+    expect(plain([finished('alpha', 1)])).toBe('All finished. Nothing needs a look.')
+    expect(
+      plain(
+        failed.map(name => finished(name, 1, { state: 'failed' })),
+        { problems: failed.map(name => problem('failed', [name], 'ended with an error')) },
+      ),
+    ).toBe('All finished, but alpha, bravo and 2 more need a look.')
+  })
+
+  test('one an earlier version left behind is not shown', () => {
+    const old = remembering(given(agents), { written: { at: NOW, read: 'On track: all fine.', findings: [], counts: '' } })
+
+    expect(buildBrief(old).summary).not.toMatch(/On track/)
+  })
+})
+
+describe('what the model is told of each part', () => {
+  test('one line per part, and a problem somebody is on is still called open', () => {
     const agents = [
-      named('prices', { startedAt: 3, doing: { what: 'searching "nat gateway price"', at: NOW - 1000 } }),
-      named('docdb', { startedAt: 1, doing: { what: 'reading docs.aws.amazon.com/documentdb', at: NOW - 4 * MINUTE } }),
-      named('go-drivers', { startedAt: 2, running: [call('go test ./...', 3)] }),
-      named('fresh', { startedAt: 4, prompt: 'Check the account limits.\nReport two sentences.' }),
-      named('lead', { startedAt: 5, state: 'waiting' }),
+      finished('attack checkout', 6, { startedAt: NOW - 20 * MINUTE }),
+      named('fix checkout', { startedAt: NOW - 5 * MINUTE, doing: { what: 'editing cart.ts', at: NOW } }),
+      asking('alpha', 'wants to run git push', 2),
+      finished('bravo', 1, { answer: 'Four packages are behind' }),
     ]
 
-    expect(build({ agents }).working).toEqual([
-      { who: 'docdb', text: 'reading docs.aws.amazon.com/documentdb (4m ago)' },
-      { who: 'go-drivers', text: 'go test ./... (for 3m)' },
-      { who: 'prices', text: 'searching "nat gateway price"' },
-      // Nothing seen of it yet: its task says the most.
-      { who: 'fresh', text: 'Check the account limits.' },
-      { who: 'lead', text: 'waiting on its own background work' },
+    expect(partNotes(given(agents, [finding(['attack checkout'], 'Totals are wrong', { isOpen: true })]))).toEqual([
+      { part: 'alpha', state: 'needs a look', text: 'wants to run git push (2m)' },
+      {
+        part: 'checkout',
+        state: 'in progress',
+        text: 'open problem from attack: Totals are wrong; now editing cart.ts (fix, 5m)',
+      },
+      { part: 'bravo', state: 'settled', text: 'Four packages are behind' },
     ])
-  })
-
-  test('leaves out who is done, needs the person or looks wrong: those have a line already', () => {
-    const agents = [finished('scout', 1), asking('deployer', 'wants to run git push', 1), named('auth-tests'), named('busy')]
-    const problems = [problem('looping', ['auth-tests'], '`npm test` failed 4 times in a row')]
-
-    expect(build({ agents, problems }).working.map(line => line.who)).toEqual(['busy'])
-  })
-
-  test('every one is listed, and only a huge swarm is counted on', () => {
-    const busy = (count: number) => several(count, i => named(`busy-${i}`, { startedAt: i }))
-
-    expect(build({ agents: busy(24) }).working).toHaveLength(24)
-    expect(build({ agents: busy(24) }).moreWorking).toBe(0)
-    expect(build({ agents: busy(45) }).moreWorking).toBe(5)
   })
 })
 
 describe('names', () => {
-  test('no raw agent id reaches the brief when agents have no names', () => {
-    const id = {
-      asker: 'a1b2c3d4e5f60718',
-      broken: 'b2c3d4e5f6071829',
-      stuck: 'c3d4e5f607182930',
-      done: 'd4e5f60718293041',
-      twin: 'e5f6071829304152',
-    } as const
-    const agents = [
-      agent({
-        id: id.asker,
-        description: 'Scan the dependencies',
-        asks: [{ id: 'call-1', what: 'wants to run git push', since: NOW - 2 * MINUTE }],
-      }),
-      agent({ id: id.broken, description: 'Fix the login test', state: 'failed', endedAt: NOW - MINUTE }),
-      agent({ id: id.stuck, name: id.stuck, description: 'Port the parser' }),
-      agent({ id: id.done, name: 'agent-0f3a9c21bb', state: 'completed', endedAt: NOW - MINUTE }),
-      agent({ id: id.twin, description: '', state: 'completed', endedAt: NOW - 2 * MINUTE }),
-    ]
-    const problems: Problem[] = [
-      { key: 'failed:1', kind: 'failed', agentIds: [id.broken], evidence: 'ended on an error' },
-      {
-        key: 'clashing:1',
-        kind: 'clashing',
-        agentIds: [id.asker, id.stuck],
-        evidence: 'both edited src/app.ts',
-      },
-    ]
-    const findings = [{ agentIds: [id.done, id.twin], text: 'Both found nothing to change.' }]
-    const brief = build({ agents, problems, memo: written(findings) })
-    const shown = `${JSON.stringify(brief)}\n${briefText(brief)}`
-
-    expect(brief.needs.map(line => line.who)).toEqual(['Scan the dependencies'])
-    expect(brief.problems.map(line => line.who)).toEqual([
-      'Fix the login test',
-      'Port the parser + Scan the dependencies',
+  test('no raw agent id reaches what is drawn when agents have no names', () => {
+    const ids = ['a1b2c3d4e5f60718', 'b1b2c3d4e5f60719', 'c1b2c3d4e5f60720']
+    const brief = build([
+      agent({ id: ids[0] ?? '' }),
+      agent({ id: ids[1] ?? '', name: ids[1], state: 'completed', endedAt: NOW }),
+      agent({ id: ids[2] ?? '', description: '', state: 'completed', endedAt: NOW }),
     ])
-    expect(brief.since.map(line => line.who)).toEqual(['Scan the dependencies #2 + general-purpose agent'])
+    // The keys are never drawn, and neither is the id a step is found by.
+    const seen = [...brief.look, ...brief.progress, ...brief.settled].flatMap(part => [
+      part.name,
+      part.text,
+      ...part.steps.flatMap(step => [step.who, step.text]),
+    ])
 
-    for (const raw of [...Object.values(id), 'agent-0f3a9c21bb']) {
-      expect(shown).not.toContain(raw)
+    for (const id of ids) {
+      expect(`${seen.join(' ')} ${briefText(brief)}`).not.toContain(id)
     }
-  })
-
-  test('a long list of names is cut short, so the finding itself still shows', () => {
-    const agents = several(9, i => finished(`summarize-package-${i}`, 5))
-    const findings = [{ agentIds: agents.map(one => one.id), text: 'Every package lacks a license.' }]
-
-    expect(build({ agents, memo: written(findings) }).since).toEqual([
-      expect.objectContaining({ who: 'summarize-package-0 + summarize-package-1 + 7 more', text: 'Every package lacks a license.' }),
-    ])
-  })
-
-  test('a clash always names two agents, however long their names are', () => {
-    const one = named('rewrite the settings screen', { state: 'running' })
-    const other = named('rewrite the profile screens', { state: 'running' })
-    const third = named('rewrite the search results', { state: 'running' })
-    const ids = [one.id, other.id, third.id]
-    const clash = (agentIds: string[], file: string): Problem => ({
-      key: `clashing:${file}`,
-      kind: 'clashing',
-      agentIds,
-      evidence: `both edited ${file}`,
-    })
-
-    expect(build({ agents: [one, other, third], problems: [clash(ids.slice(0, 2), 'a.ts')] }).problems).toEqual([
-      {
-        who: 'rewrite the profile screens + rewrite the settings screen',
-        text: 'clashing, both edited a.ts',
-      },
-    ])
-    expect(build({ agents: [one, other, third], problems: [clash(ids, 'a.ts')] }).problems[0]?.who).toBe(
-      'rewrite the profile screens + rewrite the search results + 1 more',
-    )
-  })
-
-  test('two clashes are only joined into one line when the same agents are in both', () => {
-    const names = ['refactor the first module', 'refactor the other module', 'refactor the third module', 'zz-last']
-    const agents = names.map(name => named(name))
-    const [a, b, c, z] = agents.map(one => one.id)
-    const problems: Problem[] = [
-      { key: 'c1', kind: 'clashing', agentIds: [a, b, c].map(String), evidence: '3 agents edited src/a.ts' },
-      // Shown with the same words, "+ 1 more", but another agent.
-      { key: 'c2', kind: 'clashing', agentIds: [a, b, z].map(String), evidence: '3 agents edited src/b.ts' },
-    ]
-    const lines = build({ agents, problems }).problems
-
-    expect(lines).toHaveLength(2)
-    expect(lines[0]?.who).toBe(lines[1]?.who)
-    expect(lines.map(line => line.text)).toEqual([
-      'clashing, 3 agents edited src/a.ts',
-      'clashing, 3 agents edited src/b.ts',
-    ])
   })
 })
 
-describe('read, stale note and footer', () => {
-  test('all three are absent when there is nothing to say', () => {
-    const brief = build({ agents: [named('one')] })
-
-    expect(brief.read).toBeNull()
-    expect(brief.stale).toBeNull()
-    expect(brief.footer).toBeNull()
-  })
-
-  test('the read is the written one, on one line', () => {
-    const tidy = written([], '  On track:\n  two of three checks are done.  ')
-
-    expect(build({ memo: tidy }).read).toBe('On track: two of three checks are done.')
-    expect(build({ memo: written([], ' \n ') }).read).toBeNull()
-    expect(build({ memo: written([], 'x'.repeat(400)) }).read).toHaveLength(160)
-  })
-
-  test('a read the swarm has moved past says how old it is', () => {
-    const old = memo({ written: { at: NOW - 2 * MINUTE, read: 'On track: all agents are working.', findings: [] } })
-
-    expect(build({ memo: old, isWrittenCurrent: false }).read).toBe(
-      'On track: all agents are working. (written 2m ago)',
-    )
-    // Current, or not said: the read stands as written.
-    expect(build({ memo: old, isWrittenCurrent: true }).read).toBe('On track: all agents are working.')
-    expect(build({ memo: old }).read).toBe('On track: all agents are working.')
-    expect(build({ isWrittenCurrent: false }).read).toBeNull()
-  })
-
-  test('a read that says "on track" gives way while something needs the person or looks wrong', () => {
-    const agents = [asking('deployer', 'wants to run git push', 1), named('auth-tests'), named('busy')]
-    const problems = [problem('looping', ['auth-tests'], '`npm test` failed 4 times in a row')]
-    const fine = written([], 'On track: no agent needs you and none look wrong.')
-
-    expect(build({ agents, problems, memo: fine, isWrittenCurrent: false }).read).toBe(
-      'Off track: 1 thing needs you and 1 thing looks wrong.',
-    )
-    expect(build({ agents, memo: fine, isWrittenCurrent: false }).read).toBe('Off track: 1 thing needs you.')
-    // Even a current one: a small model can slip, and the sections above it say otherwise.
-    expect(build({ agents: agents.slice(1), problems, memo: fine }).read).toBe('Off track: 1 thing looks wrong.')
-  })
-
-  test('an old read that says "off track" gives way once nothing is wrong any more', () => {
-    const agents = [named('auth-tests')]
-    const bad = written([], 'Off track: auth-tests is looping.')
-    const problems = [problem('looping', ['auth-tests'], '`npm test` failed 4 times in a row')]
-
-    expect(build({ agents, memo: bad, isWrittenCurrent: false }).read).toBe(
-      'On track: nothing needs you or looks wrong.',
-    )
-    // While it is still wrong the model's words stand, with their age.
-    expect(build({ agents, problems, memo: bad, isWrittenCurrent: false }).read).toBe(
-      'Off track: auth-tests is looping. (written 1m ago)',
-    )
-    // A current one may speak of a failure the person has already looked past.
-    expect(build({ agents, memo: bad }).read).toBe('Off track: auth-tests is looping.')
-  })
-
-  test('a read that opens in another way is left as the model wrote it', () => {
-    const agents = [asking('deployer', 'wants to run git push', 1)]
-
-    expect(build({ agents, memo: written([], 'Mostly fine, one agent waits.') }).read).toBe(
-      'Mostly fine, one agent waits.',
-    )
+describe('the small print', () => {
+  test('is absent when there is nothing to say', () => {
+    expect(build([named('alpha')])).toMatchObject({ stale: null, footer: null })
   })
 
   test('the stale note says how old the written part is, and why', () => {
-    const writeError = { at: NOW - MINUTE, why: 'timed out after 45s' }
-    const old = memo({ written: { at: NOW - 5 * MINUTE, read: 'On track.', findings: [] }, writeError })
+    const input = given([named('alpha')])
+    const writeError = { at: NOW, why: 'overloaded 529' }
 
-    expect(build({ memo: old }).stale).toBe(
-      'Written part is 5m old (last call failed: timed out after 45s)',
+    expect(buildBrief(remembering(input, { writeError })).stale).toBe(
+      'Written part is 1m old (last call failed: overloaded 529)',
     )
-    expect(build({ memo: old }).read).toBe('On track.')
-  })
-
-  test('the stale note says so when nothing was ever written', () => {
-    const never = memo({ writeError: { at: NOW - MINUTE, why: 'timed out\nafter 45s' } })
-    const silent = memo({ writeError: { at: NOW - MINUTE, why: '' } })
-
-    expect(build({ memo: never }).stale).toBe(
-      'No written part yet (last call failed: timed out after 45s)',
+    expect(buildBrief(remembering(input, { writeError, written: null })).stale).toBe(
+      'No written part yet (last call failed: overloaded 529)',
     )
-    expect(build({ memo: silent }).stale).toBe('No written part yet (last call failed)')
   })
 
   test('the footer adds up the calls and tokens of the brief itself', () => {
-    const once = memo({ tokens: { calls: 1, input: 950, output: 120 } })
-    const often = memo({ tokens: { calls: 3, input: 4100, output: 950 } })
-
-    expect(build({ memo: once }).footer).toBe('brief: 1 call, 950 in / 120 out tokens')
-    expect(build({ memo: often }).footer).toBe('brief: 3 calls, 4.1k in / 950 out tokens')
+    expect(buildBrief(remembering(given([named('alpha')]), { tokens: { calls: 3, input: 4100, output: 950 } })).footer).toBe(
+      'brief: 3 calls, 4.1k in / 950 out tokens',
+    )
   })
 })
 
-describe('briefText', () => {
-  test('an empty tracker has one line', () => {
-    expect(briefText(build())).toBe('No subagents yet.')
+describe('findingFor', () => {
+  test('gives the finding while it still speaks for the agent', () => {
+    const alpha = finished('alpha', 1, { answer: 'Four packages are behind' })
+    const { memo } = given([alpha], [finding(['alpha'], 'lodash alone is behind')])
+
+    expect(findingFor(alpha, memo)).toBe('lodash alone is behind')
+    expect(findingFor({ ...alpha, answer: 'Checked again: none are' }, memo)).toBeNull()
+    expect(findingFor(finished('bravo', 1), memo)).toBeNull()
   })
+})
 
-  test('empty sections are left out whole', () => {
-    const text = briefText(build({ agents: [named('busy')] }))
+describe('as plain text', () => {
+  test('it holds every group, and the settled parts by name once there are many', () => {
+    const settled = ['bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf']
+    const agents = [asking('alpha', 'wants to run git push', 2), named('hotel'), ...settled.map((name, i) => finished(name, i + 1))]
+    const text = briefText(build(agents))
 
-    expect(text).toBe('1 agent: 0 done, 1 working, 0 need you\nWorking on:\n  busy: Scan the dependencies')
+    expect(text.split('\n')).toEqual([
+      '8 agents: 6 done, 1 working, 1 needs you',
+      'Summary: Still going, but alpha needs a look.',
+      'Needs a look:',
+      '  alpha: wants to run git push (2m)',
+      'In progress:',
+      expect.stringMatching(/^  hotel: /),
+      'Settled (6 parts, 6 new): bravo, charlie, delta, echo, foxtrot, golf',
+    ])
   })
+})
 
-  test('it holds every line the brief shows', () => {
-    const agents = [
-      ...several(4, i => asking(`asker-${i}`, 'wants to run git push', 9 - i)),
-      named('stuck'),
-      finished('api', 5),
-      finished('web', 4),
-      finished('docs', 3, { answer: 'Rewrote the install guide.' }),
-    ]
-    const problems = [problem('stalled', ['stuck'], 'quiet for 7m with no tool running')]
-    const findings = [finding(['api', 'web'], 'The auth token check is skipped.')]
-    const full = memo({
-      tokens: { calls: 2, input: 5200, output: 640 },
-      written: { at: NOW - 3 * MINUTE, read: 'Mostly on track: one agent is stuck.', findings },
-      writeError: { at: NOW - MINUTE, why: 'rate limited' },
-    })
-
-    expect(briefText(build({ agents, problems, memo: full }))).toBe(
-      [
-        '8 agents: 3 done, 1 working, 4 need you',
-        'Needs you:',
-        '  asker-0: wants to run git push (9m)',
-        '  asker-1: wants to run git push (8m)',
-        '  asker-2: wants to run git push (7m)',
-        '  asker-3: wants to run git push (6m)',
-        'Looks wrong:',
-        '  stuck: stalled, quiet for 7m with no tool running',
-        'Since you last looked (8m ago):',
-        '  docs: Rewrote the install guide.',
-        '  api + web: The auth token check is skipped.',
-        'Mostly on track: one agent is stuck.',
-        'Written part is 3m old (last call failed: rate limited)',
-        'brief: 2 calls, 5.2k in / 640 out tokens',
-      ].join('\n'),
+describe('a very large swarm', () => {
+  test('five hundred agents take no longer than they should', () => {
+    const steps = ['build', 'attack', 'fix', 'check', 'review']
+    const agents = several(500, i =>
+      finished(`${steps[i % 5]} area${Math.floor(i / 5)}`, 1 + (i % 7), { answer: `Result ${i}. ${'word '.repeat(700)}` }),
     )
+    const brief = build(agents)
+
+    expect(brief.counts).toMatch(/^500 agents on 100 parts/)
+    // What is stored and compared every few seconds holds no whole answers.
+    expect(JSON.stringify(brief).length).toBeLessThan(150_000)
   })
 })

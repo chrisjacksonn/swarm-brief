@@ -245,16 +245,22 @@ export type Finding = {
   /** The finished agents this finding is about. */
   agentIds: string[]
   text: string
+  /** True when it reports a problem that is not dealt with yet. Absent in one an earlier version kept. */
+  isOpen?: boolean
+  /** True when this work dealt with what was reported earlier on the same part. */
+  isFix?: boolean
 }
 
 export type Written = {
   /** When the model wrote it. */
   at: number
-  /** The one-line overall read. */
+  /** The summary of the whole swarm, in a sentence or two. */
   read: string
   findings: Finding[]
-  /** The counts line as it stood then: once it differs, the read is shown with its age. */
+  /** The counts as they stood then. */
   counts: string
+  /** Which parts needed a look then, and whether any agent ran. Once it differs, the summary may be wrong. */
+  mark?: string
 }
 
 export type Tokens = { calls: number; input: number; output: number }
@@ -263,14 +269,34 @@ export type Tokens = { calls: number; input: number; output: number }
 // What `$.state` holds for the mod (survives a hot reload)
 // ---------------------------------------------------------------------------
 
-/** One line of the pane: `who: text`. */
-export type Line = {
+/** What the mark at the start of a row says: waits on you or still open, wrong, done, at work. */
+export type Mark = 'needs' | 'wrong' | 'done' | 'working'
+
+/** One agent in the story of a part. */
+export type Step = {
+  /** The agent's id, by which an opened step finds what it says. Never shown. */
+  id: string
+  mark: Mark
+  /** `attack 2`, or the agent's name where it has no step. */
   who: string
   text: string
-  /** What an opened line calls them instead, where `who` had to be cut. */
-  fullWho?: string
-  /** What an opened line says instead, where there is more to say than `text`. May hold line breaks. */
-  full?: string
+  /** True when opening it says more than `text`. */
+  hasMore: boolean
+}
+
+/** One part of the project: the agents that work on the same thing, as one row. */
+export type Part = {
+  /** Stable while the part lives. Never shown. */
+  key: string
+  mark: Mark
+  name: string
+  /** The name in full, where `name` had to be cut. */
+  fullName?: string
+  text: string
+  /** True when an agent of it finished since the person last looked. */
+  isNew: boolean
+  /** Its agents, in the order they started. */
+  steps: Step[]
 }
 
 /** What the row above the prompt tells of, until it is over, opened or dismissed. */
@@ -292,22 +318,23 @@ export type Alert = {
 export type Brief = {
   /** False before any subagent has been seen. */
   hasAgents: boolean
-  /** `24 agents: 15 done, 7 working, 2 need you` */
+  /** True once every agent has ended: the pane then sums up instead of keeping watch. */
+  isOver: boolean
+  /** `103 agents on 17 parts`, or `Swarm finished in 14m` */
+  title: string
+  /** `87 done, 7 working, 2 need you` */
   counts: string
-  needs: Line[]
-  /** How many more agents need you than `needs` lists. */
-  moreNeeds: number
-  problems: Line[]
-  moreProblems: number
-  /** `Since you last looked (8m ago)` */
-  sinceTitle: string
-  since: Line[]
-  moreSince: number
-  /** What each healthy agent at work is doing now, as far as there is room. */
-  working: Line[]
-  moreWorking: number
-  /** The model's one-line read, or null when there is none. */
-  read: string | null
+  /** How many agents of each kind the strip of blocks shows. */
+  strip: Record<Mark, number>
+  /** The swarm as a whole, in a sentence or two. */
+  summary: string
+  /** Parts where a problem is still open. */
+  look: Part[]
+  progress: Part[]
+  /** `3 working fine  longest: search, 9m`: what stands for the parts in progress until they are opened. */
+  healthy: string
+  /** Everything else, with what is new since the person last looked first. */
+  settled: Part[]
   /** Set when the last model call failed: how old the written part is, and why. */
   stale: string | null
   /** The brief's own running token use, or null before the first call. */
@@ -320,6 +347,8 @@ export type Memo = {
   since: number
   /** The last time the person ran /swarm-brief or pressed Caught up. */
   lookedAt: number
+  /** The last time they pressed Caught up: what had ended by then is dealt with. */
+  caughtUpAt?: number
   /** Keys of the problems and asks already notified, oldest first, bounded. */
   notified: string[]
   tokens: Tokens

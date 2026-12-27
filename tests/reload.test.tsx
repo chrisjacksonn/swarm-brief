@@ -69,8 +69,8 @@ describe('agents that had ended', () => {
 
     const pane = await drawn($)
 
-    expect(pane).toMatch(/3 agents: 1 done, 1 working, 0 need you, 1 failed/)
-    expect(pane).toMatch(/dep-scan: Only lodash is outdated\./)
+    expect(pane).toMatch(/3 agents:?\s1 done, 1 working, 1 failed/)
+    expect(pane).toMatch(/dep-scan:?\sOnly lodash is outdated\./)
     // And the failure is not announced a second time.
     expect(w.notified).toEqual([])
   })
@@ -117,7 +117,7 @@ describe('results the model was told of', () => {
   test('before: it wrote a finding about the one that finished', async ($, on) => {
     const w = world(on, { pane: 'drawn' })
 
-    w.reply = JSON.stringify({ read: 'On track.', findings: [{ agents: ['a'], text: 'lodash alone is behind' }] })
+    w.reply = JSON.stringify({ findings: [{ agents: ['a'], text: 'lodash alone is behind', open: false, fixes: false }], summary: 'Fine.' })
     await start($)
 
     for (const name of ['a', 'b', 'c']) {
@@ -142,13 +142,13 @@ describe('results the model was told of', () => {
     await w.clock.advance(20 * SECOND)
 
     expect(w.prompts).toEqual([])
-    expect(await drawn($)).toMatch(/a: lodash alone is behind/)
+    expect(await drawn($)).toMatch(/a:?\slodash alone is behind/)
 
     await w.clock.advance(MINUTE)
 
     expect(w.prompts).toHaveLength(1)
     expect(changedIn(w.prompts[0]?.prompt ?? '')).not.toContain('a')
-    expect(await drawn($)).toMatch(/a: lodash alone is behind/)
+    expect(await drawn($)).toMatch(/a:?\slodash alone is behind/)
   })
 })
 
@@ -178,7 +178,7 @@ describe('a swarm that is over, its final brief made', () => {
     await w.clock.advance(5 * MINUTE)
 
     expect(w.prompts).toEqual([])
-    expect(await drawn($)).toMatch(/2 agents: 2 done, 0 working, 0 need you/)
+    expect(await drawn($)).toMatch(/2 agents.* \u00b7 2 done/)
   })
 })
 
@@ -202,15 +202,15 @@ describe('an agent that waits on a permission', () => {
     await start($)
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/1 agent: 0 done, 0 working, 1 needs you/)
-    expect(await drawn($)).toMatch(/deployer: wants to run git push origin main/)
+    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 0 working, 1 needs you/)
+    expect(await drawn($)).toMatch(/deployer:?\swants to run git push origin main/)
     expect(w.notified).toEqual([])
 
     // Allowed while nothing was watching that call.
     change(w, 'deployer', { lastRequest: { at: w.now(), model: 'test-model' } })
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
+    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 1 working/)
   })
 })
 
@@ -246,13 +246,13 @@ describe("a workflow's agent, which no list ever shows", () => {
     await bash($, 'wf-push', 'echo next')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/1 agent: 0 done, 1 working, 0 need you/)
+    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 1 working/)
 
     // It is followed as before: its end is heard.
     await answer($, 'wf-push', '')
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/1 agent: 1 done, 0 working, 0 need you/)
+    expect(await drawn($)).toMatch(/1 agent.* \u00b7 1 done/)
   })
 })
 
@@ -277,7 +277,7 @@ describe("workflow agents that end just before the reload", () => {
     await start($)
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/3 agents: 2 done, 1 working, 0 need you/)
+    expect(await drawn($)).toMatch(/3 agents:?\s2 done, 1 working/)
 
     for (let i = 0; i < 18; i += 1) {
       await bash($, 'busy', `ls ${i}`)
@@ -303,7 +303,7 @@ describe('a teammate of an earlier swarm, at rest', () => {
     await w.clock.advance(10 * SECOND)
     keep(w)
 
-    expect(await drawn($)).toMatch(/^2 agents: 0 done, 2 working, 0 need you$/m)
+    expect(await drawn($)).toMatch(/^2 agents:?\s0 done, 2 working$/m)
   })
 
   test('after: the counts are the same', async ($, on) => {
@@ -312,7 +312,7 @@ describe('a teammate of an earlier swarm, at rest', () => {
     await start($)
     await w.clock.advance(10 * SECOND)
 
-    expect(await drawn($)).toMatch(/^2 agents: 0 done, 2 working, 0 need you$/m)
+    expect(await drawn($)).toMatch(/^2 agents:?\s0 done, 2 working$/m)
   })
 })
 

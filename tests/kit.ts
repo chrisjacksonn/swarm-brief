@@ -94,7 +94,7 @@ export function world(on: On, options: Options = {}) {
     unviewable: [] as string[],
     logs: [] as string[],
     prompts: [] as { at: number; prompt: string }[],
-    reply: '{"read":"On track: all agents are working.","findings":[]}',
+    reply: '{"findings":[],"summary":"All agents are working."}',
     listTakes: 0,
     messages: [] as { to: unknown; text: string }[],
   }

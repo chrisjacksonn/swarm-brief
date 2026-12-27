@@ -10,14 +10,23 @@ import { ago, clean, clip, firstLine } from './text'
 // What was typed after /swarm-brief
 // ---------------------------------------------------------------------------
 
-export type BriefCommand = { kind: 'open' } | { kind: 'agent'; query: string } | { kind: 'ask'; rest: string }
+export type BriefCommand =
+  | { kind: 'open' }
+  | { kind: 'demo' }
+  | { kind: 'agent'; query: string }
+  | { kind: 'ask'; rest: string }
 
-/** Reads everything typed after `/swarm-brief`: nothing, an agent's name, or `ask` and the rest. */
+/** Reads everything typed after `/swarm-brief`: nothing, `demo`, an agent's name, or `ask` and the rest. */
 export function parseCommand(args: string): BriefCommand {
   const text = args.trim()
 
   if (text === '') {
     return { kind: 'open' }
+  }
+
+  // Only by itself: `demo-video` is an agent, and so is `"demo"` in quotes.
+  if (text.toLowerCase() === 'demo') {
+    return { kind: 'demo' }
   }
 
   // `ask` is the verb only as a whole word: `asker` and `ask-me` are agents.

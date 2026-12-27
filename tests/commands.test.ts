@@ -131,6 +131,13 @@ describe('parseCommand', () => {
     expect(parseCommand('   ')).toEqual({ kind: 'open' })
   })
 
+  test('demo by itself plays the demo, and a longer name is an agent', () => {
+    expect(parseCommand(' Demo ')).toEqual({ kind: 'demo' })
+    expect(parseCommand('demo-video')).toEqual({ kind: 'agent', query: 'demo-video' })
+    expect(parseCommand('demo video')).toEqual({ kind: 'agent', query: 'demo video' })
+    expect(parseCommand('"demo"')).toEqual({ kind: 'agent', query: '"demo"' })
+  })
+
   test('ask and more is an ask, with the rest kept as typed', () => {
     expect(parseCommand('ask api-docs how far along?')).toEqual({ kind: 'ask', rest: 'api-docs how far along?' })
   })

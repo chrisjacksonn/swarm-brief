@@ -2,39 +2,71 @@
 
 import type { ElementTable, RenderElement } from 'claude-code'
 
-import type { Brief, Line } from '../types'
+import type { Brief, Mark, Part, Step } from '../types'
 
-import { headed } from './brief'
-import { inShort, rowsOf } from './text'
+import { settledNote } from './brief'
+import { rowsOf } from './text'
 
 /** The elements the pane draws with: the table of every surface has these three. */
 export type PaneElements = Pick<ElementTable, 'Box' | 'Text' | 'Button'>
 
-/** Where the pane is drawn, and which of its lines the person opened. */
+/** Where the pane is drawn, which of its rows the person opened, and what an opened one says. */
 export type PaneView = {
   surface: string
   /** Cells across the pane's body. */
   columns: number
   open: readonly string[]
   onToggle: (key: string) => unknown
+  /** All there is to say of one agent. '' when it is not known any more. May hold line breaks. */
+  detail: (agentId: string) => string
 }
 
-// The rows a line takes until it is opened.
-const CLOSED_ROWS = 2
-// The most lines open at once. The oldest closes by itself past it: one pane
-// may draw 100,000 characters in all, and an opened answer can hold 4,000.
+// The most rows a section shows until the person asks for the rest. What is in
+// progress and fine is one line until then.
+const ROWS = { look: 12, progress: 0, settled: 5 } as const
+// The most rows it ever shows, and the most agents of one part. One pane may
+// draw 100,000 characters in all, and what stands last would be lost past it.
+const MOST_ROWS = 100
+const MOST_STEPS = 40
+// The most rows open at once. The oldest closes by itself past it, for the same reason.
 const MAX_OPEN = 10
+// The rows a text takes until it is opened.
+const CLOSED_ROWS = 2
+// The widest the column of names gets.
+const NAME_CELLS = 20
+// The widest one agent's block in the strip gets.
+const BLOCK_CELLS = 3
 
-/** The opened lines after a press on one: opened, or closed again. */
+const MARKS = {
+  needs: { sign: '!', color: 'warning' },
+  wrong: { sign: '\u2715', color: 'error' },
+  done: { sign: '\u2713', color: 'success' },
+  working: { sign: '\u00b7', color: 'inactive' },
+} as const satisfies Record<Mark, { sign: string; color: string }>
+
+/** What a row is remembered by once it is opened: a part, one agent of it, or the rest of a section. */
+export const partKey = (part: string): string => `part:${part}`
+export const stepKey = (agentId: string): string => `step:${agentId}`
+const allKey = (section: string): string => `all:${section}`
+
+/** The opened rows after a press on one: opened, or closed again. */
 export function toggled(open: readonly string[], key: string): string[] {
-  return open.includes(key) ? open.filter(one => one !== key) : [...open, key].slice(-MAX_OPEN)
+  if (open.includes(key)) {
+    return open.filter(one => one !== key)
+  }
+
+  // A section that is shown whole does not count: it holds no text of its own.
+  const isAll = (one: string) => one.startsWith('all:')
+
+  return [...open.filter(isAll), ...open.filter(one => !isAll(one)).slice(isAll(key) ? -MAX_OPEN : 1 - MAX_OPEN), key]
 }
 
 /**
- * The pane's whole tree, top to bottom: the counts, each section that has
- * lines, the read, the stale note, then the Caught up button beside the
- * brief's own token use. With no agents yet, one dim line. A line too long
- * for its two rows opens in full on a click, and closes on the next.
+ * The pane's whole tree, top to bottom: how many agents on how many parts, the
+ * counts, a strip with a block for each agent, the summary, the three groups
+ * of parts, the stale note, then the Caught up button beside the brief's own
+ * token use. A part opens on a click to the agents that worked on it, and an
+ * agent to all it said.
  */
 export function drawPane(
   ui: PaneElements,
@@ -52,50 +84,72 @@ export function drawPane(
     )
   }
 
-  // A header says how many more there are than its section shows, which saves a row each.
-  const needsTitle = (
-    <Text weight="bold" color="warning">
-      {headed('NEEDS YOU', brief.moreNeeds)}
-    </Text>
-  )
-  const problemsTitle = (
-    <Text weight="bold" color="error">
-      {headed('LOOKS WRONG', brief.moreProblems)}
-    </Text>
-  )
-  const sinceTitle = (
-    <Text weight="bold" color="success">
-      {headed(brief.sinceTitle.toUpperCase(), brief.moreSince)}
-    </Text>
-  )
-  const workingTitle = (
-    <Text weight="bold" color="suggestion">
-      {headed('WORKING ON', brief.moreWorking)}
-    </Text>
-  )
-
-  const hasLines = brief.needs.length + brief.problems.length + brief.working.length + brief.since.length > 0
+  const isFolded = brief.settled.length > ROWS.settled && !view.open.includes(allKey('settled'))
+  const isWatching = view.open.includes(allKey('progress'))
+  // One width for the names of all three groups, so that the texts line up.
+  const named = [...brief.look, ...(isWatching ? brief.progress : []), ...(isFolded ? [] : brief.settled)]
+  const longest = Math.max(0, ...named.map(part => Array.from(part.name).length))
+  const width = Math.min(longest, NAME_CELLS, Math.max(8, Math.floor(view.columns * 0.4)))
 
   return (
     <Box flexDirection="column">
-      <Text weight="bold">{brief.counts}</Text>
-      {hasLines && (
-        // The part that scrolls when a large swarm does not fit. What stands
-        // above and below it stays in place.
-        <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
-          {section(ui, view, 'needs', needsTitle, brief.needs)}
-          {section(ui, view, 'problems', problemsTitle, brief.problems)}
-          {section(ui, view, 'working', workingTitle, brief.working)}
-          {section(ui, view, 'since', sinceTitle, brief.since)}
+      <Text weight="bold" color={brief.isOver ? 'success' : undefined}>
+        {brief.title}
+      </Text>
+      {brief.counts !== '' && <Text>{brief.counts}</Text>}
+      {strip(ui, brief.strip, view.columns - 1)}
+      <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
+        <Box marginTop={1}>
+          <Text>
+            <Text weight="bold">Summary:</Text>
+            {` ${brief.summary}`}
+          </Text>
         </Box>
-      )}
-      {brief.read !== null && <Text>{brief.read}</Text>}
+        {brief.look.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text weight="bold" color="warning">
+              {brief.isOver ? 'LEFT FOR YOU' : 'NEEDS A LOOK'}
+            </Text>
+            {rows(ui, view, 'look', brief.look, width)}
+          </Box>
+        )}
+        {brief.progress.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Button
+              key={allKey('progress')}
+              label={isWatching ? '\u25be IN PROGRESS' : `\u25b8 ${brief.healthy}`}
+              plain
+              onPress={() => view.onToggle(allKey('progress'))}
+            >
+              {isWatching ? (
+                <Text weight="bold" color="suggestion">
+                  {'\u25be IN PROGRESS'}
+                </Text>
+              ) : (
+                <Text dimColor>{`\u25b8 ${brief.healthy}`}</Text>
+              )}
+            </Button>
+            {isWatching && rows(ui, view, 'progress', brief.progress, width)}
+          </Box>
+        )}
+        {brief.settled.length > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text>
+              <Text weight="bold" color="success">
+                SETTLED
+              </Text>
+              <Text dimColor>{`  ${settledNote(brief.settled)}`}</Text>
+            </Text>
+            {isFolded ? folded(ui, view, brief.settled) : rows(ui, view, 'settled', brief.settled, width)}
+          </Box>
+        )}
+      </Box>
       {brief.stale !== null && (
         <Text dimColor color="warning">
           {brief.stale}
         </Text>
       )}
-      <Box flexDirection="row" gap="md">
+      <Box flexDirection="row" gap="md" marginTop={1}>
         <Button key="caught-up" label="Caught up" onPress={() => onCaughtUp()} />
         {brief.footer !== null && (
           <Text dimColor size="footnote">
@@ -107,79 +161,217 @@ export function drawPane(
   )
 }
 
-/** One section: its header and its lines. Nothing at all when it is empty. */
-function section(
-  ui: PaneElements,
-  view: PaneView,
-  id: string,
-  title: RenderElement,
-  lines: readonly Line[],
-): RenderElement[] {
-  if (lines.length === 0) {
-    return []
+/**
+ * One block per agent, green for done, amber for who needs the person, red for
+ * wrong and gray for at work. Past the width of the pane it is drawn to scale,
+ * and no kind that is there at all is left out.
+ */
+function strip({ Text }: PaneElements, counts: Brief['strip'], room: number): RenderElement | null {
+  const kinds = (['done', 'needs', 'wrong', 'working'] as const).filter(kind => counts[kind] > 0)
+  const total = kinds.reduce((sum, kind) => sum + counts[kind], 0)
+  const width = Math.max(8, room)
+
+  if (total === 0) {
+    return null
   }
 
-  const seen = new Map<string, number>()
+  // Each block and the gap after it. The last gap falls outside.
+  const each = Math.min(BLOCK_CELLS + 1, Math.floor((width + 1) / total))
+  const block = each >= 2 ? `${'\u2584'.repeat(each - 1)} ` : '\u2584'
+  const scale = total > width ? (width - kinds.length) / total : 1
 
-  return [
-    title,
-    ...lines.map(line => {
-      // One agent may have two lines in a section, and each needs a key of its own.
-      const count = (seen.get(line.who) ?? 0) + 1
-
-      seen.set(line.who, count)
-
-      return row(ui, view, `${id}:${line.who}${count > 1 ? `:${count}` : ''}`, line)
-    }),
-  ]
-}
-
-/** What a line says until it is opened: a few words, ending in an ellipsis when there is more. */
-function closedText(line: Line): string {
-  const short = inShort(line.text)
-
-  return short === line.text && line.full !== undefined
-    ? `${short.replace(/[\s.\u2026]+$/, '')}\u2026`
-    : short
-}
-
-/** One line: who in bold, then what is said. One that does not fit is a button that opens it. */
-function row({ Box, Text, Button }: PaneElements, view: PaneView, key: string, line: Line): RenderElement {
-  const words = (who: string, text: string, maxLines?: number) => (
-    <Text maxLines={maxLines}>
-      <Text weight="bold">{who}</Text>
-      {`: ${text}`}
+  return (
+    <Text>
+      {kinds.map(kind => (
+        <Text color={MARKS[kind].color}>{block.repeat(Math.max(1, Math.floor(counts[kind] * scale)))}</Text>
+      ))}
     </Text>
   )
+}
 
-  // The other surfaces draw a button's label alone, so there a line shows all of its text at once.
-  if (view.surface !== 'terminal' && view.surface !== 'desktop') {
-    return words(line.who, line.text)
+/** The names of the settled parts in one block, the new ones in bold. A click gives each a row of its own. */
+function folded({ Text, Button, Box }: PaneElements, view: PaneView, parts: readonly Part[]): RenderElement {
+  const shown = parts.slice(0, MOST_ROWS)
+  const names = (some: readonly Part[]) => some.map(part => part.name).join(', ')
+  // They come first, so two texts are enough.
+  const fresh = shown.filter(part => part.isNew)
+  const rest = shown.filter(part => !part.isNew)
+  const between = fresh.length > 0 && rest.length > 0 ? ', ' : ''
+
+  return (
+    <Button
+      key={allKey('settled')}
+      label={canDraw(view) ? 'Show all settled' : names(shown)}
+      plain
+      onPress={() => view.onToggle(allKey('settled'))}
+    >
+      <Box>
+        <Text maxLines={3}>
+          <Text weight="bold">{names(fresh)}</Text>
+          {`${between}${names(rest)}`}
+        </Text>
+      </Box>
+    </Button>
+  )
+}
+
+/** The rows of a section, and a last one that shows the rest of them or folds them again. */
+function rows(
+  ui: PaneElements,
+  view: PaneView,
+  id: keyof typeof ROWS,
+  parts: readonly Part[],
+  width: number,
+): RenderElement[] {
+  const { Text, Button } = ui
+  const isAll = view.open.includes(allKey(id))
+  const shown = parts.slice(0, isAll ? MOST_ROWS : ROWS[id])
+  const more = parts.length - shown.length
+  const drawn = shown.flatMap(part => partRows(ui, view, part, width))
+
+  if (more > 0 && isAll) {
+    // More than one pane can draw. Never seen in practice.
+    drawn.push(<Text dimColor>{` +${more} more`}</Text>)
+  } else if (id !== 'progress' && parts.length > ROWS[id]) {
+    drawn.push(
+      <Button
+        key={allKey(id)}
+        label={isAll ? 'show less' : `+${more} more`}
+        plain
+        dimColor
+        onPress={() => view.onToggle(allKey(id))}
+      />,
+    )
   }
 
-  const closed = closedText(line)
-  // Three cells at the right are the scrollbar's, one at the left is the
-  // button's own mark. One to spare: a line that may be cut can be opened.
-  const isCut =
-    closed !== line.text ||
-    line.fullWho !== undefined ||
-    rowsOf(`${line.who}: ${closed}`, view.columns - 5) > CLOSED_ROWS
+  return drawn
+}
 
-  if (!isCut) {
-    return <Box paddingLeft={1}>{words(line.who, closed, CLOSED_ROWS)}</Box>
+/** VS Code and the mobile apps draw a button's label alone, not what stands in it. */
+function canDraw(view: PaneView): boolean {
+  return view.surface === 'terminal' || view.surface === 'desktop'
+}
+
+/** One part: its row, and once it is opened the agents that worked on it. */
+function partRows(ui: PaneElements, view: PaneView, part: Part, width: number): RenderElement[] {
+  const { Box, Text } = ui
+  const only = part.steps.length === 1 ? part.steps[0] : undefined
+  const key = partKey(part.key)
+  const isOpen = view.open.includes(key)
+  const name = isOpen ? (part.fullName ?? part.name) : part.name
+
+  if (only !== undefined) {
+    // One agent: what it said comes straight under the row.
+    const hasMore = only.hasMore || part.fullName !== undefined
+
+    return [row(ui, view, { key, mark: part.mark, name, width, text: part.text, detail: detailOf(view, only, isOpen), hasMore })]
   }
 
-  // A drawn text may not hold a line break, so each line of an answer is its own.
-  const [first = '', ...rest] = (line.full ?? line.text).split('\n')
+  const drawn = [row(ui, view, { key, mark: part.mark, name, width, text: part.text, detail: null, hasMore: true })]
+
+  if (isOpen) {
+    const steps = part.steps.slice(0, MOST_STEPS)
+    const stepWidth = Math.min(Math.max(...steps.map(step => Array.from(step.who).length)), NAME_CELLS)
+
+    drawn.push(
+      <Box flexDirection="column" paddingLeft={2}>
+        {steps.map(step =>
+          row(ui, view, {
+            key: stepKey(step.id),
+            mark: step.mark,
+            name: step.who,
+            width: stepWidth,
+            text: step.text,
+            detail: detailOf(view, step, view.open.includes(stepKey(step.id))),
+            hasMore: step.hasMore,
+          }),
+        )}
+        {part.steps.length > steps.length && <Text dimColor>{` +${part.steps.length - steps.length} more`}</Text>}
+      </Box>,
+    )
+  }
+
+  return drawn
+}
+
+/** What an opened row says, or null while it is closed or when nothing is known of the agent any more. */
+function detailOf(view: PaneView, step: Step, isOpen: boolean): string | null {
+  const detail = isOpen ? view.detail(step.id) : ''
+
+  return detail === '' ? null : detail
+}
+
+type Row = {
+  key: string
+  mark: Mark
+  name: string
+  width: number
+  text: string
+  detail: string | null
+  hasMore: boolean
+}
+
+/** One row: its mark, the name in a column of its own, then a few words. A button wherever a click shows more. */
+function row({ Box, Text, Button }: PaneElements, view: PaneView, one: Row): RenderElement {
+  // Opened, the first line takes the place of the few words and the rest comes
+  // under it. A drawn text may not hold a line break, so each line is its own.
+  const [text = one.text, ...lines] = one.detail === null ? [one.text] : one.detail.split('\n')
+  const { sign, color } = MARKS[one.mark]
+
+  if (!canDraw(view)) {
+    const words = `${sign} ${one.name}: ${text}`
+
+    return (
+      <Box flexDirection="column">
+        {one.hasMore ? (
+          <Button key={one.key} label={words} plain onPress={() => view.onToggle(one.key)} />
+        ) : (
+          <Text>{words}</Text>
+        )}
+        {lines.map(line => (
+          <Text>{line}</Text>
+        ))}
+      </Box>
+    )
+  }
+
+  // Beside the name: three cells at the right are the scrollbar's, one at the
+  // left the button's own, and the mark takes two.
+  const room = Math.max(8, view.columns - one.width - 8)
+  const isCut = rowsOf(one.text, room) > CLOSED_ROWS
+  const words = (
+    <Box flexDirection="column">
+      <Box flexDirection="row">
+        <Box width={2} flexShrink={0}>
+          <Text weight="bold" color={color}>
+            {sign}
+          </Text>
+        </Box>
+        <Box width={one.width + 2} flexShrink={0} paddingRight={2}>
+          <Text weight="bold">{one.name}</Text>
+        </Box>
+        <Box flexShrink={1}>
+          <Text maxLines={one.detail === null ? CLOSED_ROWS : undefined}>{text}</Text>
+        </Box>
+      </Box>
+      {lines.length > 0 && (
+        <Box flexDirection="column" paddingLeft={4}>
+          {lines.map(line => (
+            <Text>{line}</Text>
+          ))}
+        </Box>
+      )}
+    </Box>
+  )
+
+  if (!one.hasMore && !isCut) {
+    return <Box paddingLeft={1}>{words}</Box>
+  }
 
   // Without a label of its own a button counts its whole text twice.
   return (
-    <Button key={key} label={line.who} plain onPress={() => view.onToggle(key)}>
-      <Box flexDirection="column">
-        {view.open.includes(key)
-          ? [words(line.fullWho ?? line.who, first), ...rest.map(more => <Text>{more}</Text>)]
-          : words(line.who, closed, CLOSED_ROWS)}
-      </Box>
+    <Button key={one.key} label={one.name} plain onPress={() => view.onToggle(one.key)}>
+      {words}
     </Button>
   )
 }
