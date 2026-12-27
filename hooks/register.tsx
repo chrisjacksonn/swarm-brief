@@ -985,7 +985,7 @@ function whyFailed(answer: { isAnswered: boolean; reason?: string; error?: strin
 }
 
 // ---------------------------------------------------------------------------
-// /swarm, /swarm <agent name>, /swarm ask <agent name> <message>
+// /swarm review (or /swarm alone), /swarm <agent name>, /swarm ask <agent name> <message>
 // (Claude Code ships a /brief of its own and refuses that name to a mod.)
 // ---------------------------------------------------------------------------
 
@@ -1174,7 +1174,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'swarm',
         description: 'One short brief on every subagent: who needs you, what looks wrong, what finished',
-        argumentHint: '[agent name] | ask <agent name> <message>',
+        argumentHint: 'review | <agent name> | ask <agent name> <message>',
         // Runs at once while Claude is busy, instead of waiting for the turn to end.
         immediate: true,
       })

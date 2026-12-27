@@ -7,17 +7,17 @@
 
 <p align="center">One short brief on all your Claude Code subagents, in a pane beside the chat.</p>
 
-![The swarm-brief pane filling in while seven subagents work](assets/swarm-demo.gif)
+![The swarm-brief pane filling in while seven subagents work](assets/swarm-review.gif)
 
 ## Commands
 
 | You type | What happens |
 | --- | --- |
-| `/swarm` | Live summary: who needs you, what looks wrong, what finished |
+| `/swarm review` | Live summary: who needs you, what looks wrong, what finished |
 | `/swarm <agent name>` | Sums up that one agent in a few lines |
 | `/swarm ask <agent name> <message>` | Sends that agent your message |
 
-The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm`.
+The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm review`, or just `/swarm`.
 
 ## Install
 

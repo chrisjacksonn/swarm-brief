@@ -1574,6 +1574,18 @@ describe('/swarm', () => {
     expect(w.opened).toHaveLength(2)
   })
 
+  test('/swarm review is /swarm, also beside an agent with "review" in its name', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'api-review', 'auth-tests')
+
+    const out = await $.command.run({ command: 'swarm', args: 'review', ...TYPED })
+
+    expect(out.text).toMatch(/^2 agents: 0 done, 2 working, 0 need you/)
+    expect(w.opened).toEqual(['swarm-brief'])
+  })
+
   test('what one /swarm showed is not listed again by the next', async ($, on) => {
     const w = world(on)
 

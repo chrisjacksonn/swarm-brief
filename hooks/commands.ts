@@ -12,11 +12,14 @@ import { ago, clean, clip, firstLine } from './text'
 
 export type BriefCommand = { kind: 'open' } | { kind: 'agent'; query: string } | { kind: 'ask'; rest: string }
 
-/** Reads everything typed after `/swarm`: nothing, an agent's name, or `ask` and the rest. */
+/**
+ * Reads everything typed after `/swarm`: nothing or `review`, an agent's name,
+ * or `ask` and the rest. An agent really called "review" is reached in quotes.
+ */
 export function parseCommand(args: string): BriefCommand {
   const text = args.trim()
 
-  if (text === '') {
+  if (text === '' || text.toLowerCase() === 'review') {
     return { kind: 'open' }
   }
 
