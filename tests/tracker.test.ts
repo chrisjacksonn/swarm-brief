@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import type { Agent, CallNote, Limits, Listed, SpawnNote, Tracker, TurnEndNote } from '../types'
+import type { Agent, Call, CallNote, Limits, Listed, SpawnNote, Tracker, TurnEndNote } from '../types'
 
 import {
   activeCount,
+  type CallAnswer,
   createTracker,
   describeAsk,
   describeCall,
@@ -372,6 +373,251 @@ describe('tool calls', () => {
     }
 
     expect(t.swarmEndedAt).toBeNull()
+  })
+})
+
+describe('what came back of a call', () => {
+  /** The record of one call that ended with this answer. */
+  function ended(note: CallNote, answer?: CallAnswer, failed = false): Call {
+    const t = spawned({ cwd: '/repo' })
+
+    noteCallStart(t, 'a1', note, T0 + SECOND)
+    noteCallEnd(t, 'a1', note.id, failed, T0 + 2 * SECOND, answer)
+
+    const made = agentOf(t).recent[0]
+
+    if (made === undefined) {
+      throw new Error('the tracker kept no call')
+    }
+
+    return made
+  }
+
+  const resultOf = (note: CallNote, answer?: CallAnswer, failed = false): string | undefined =>
+    ended(note, answer, failed).result
+  const read = call('r1', 'Read', { file_path: '/repo/a.ts' })
+
+  test('is kept as a short fingerprint, never as text', () => {
+    const secret = 'the password is hunter2 '
+    const made = ended(bash('cat notes'), { text: secret.repeat(10_000) })
+
+    expect(made.result?.length).toBeLessThan(24)
+    expect(JSON.stringify(made)).not.toContain('hunter2')
+  })
+
+  test('the same text gives the same result, another text another one', () => {
+    expect(resultOf(read, { text: 'one' })).toBe(resultOf(read, { text: 'one' }))
+    expect(resultOf(read, { text: 'one' })).not.toBe(resultOf(read, { text: 'two' }))
+  })
+
+  test('a long text is told apart by its start, its end and its length', () => {
+    const body = 'x'.repeat(200_000)
+    const long = resultOf(read, { text: body })
+
+    expect(resultOf(read, { text: body })).toBe(long)
+    expect(resultOf(read, { text: `y${body.slice(1)}` })).not.toBe(long)
+    expect(resultOf(read, { text: `${body.slice(1)}y` })).not.toBe(long)
+    expect(resultOf(read, { text: `${body}x` })).not.toBe(long)
+  })
+
+  test('a very large answer costs no more than a long one', () => {
+    const t = spawned()
+    const text = '12.5s 2026-12-27T15:20:33Z '.repeat(1_000_000)
+    const began = performance.now()
+
+    for (let i = 0; i < 20; i += 1) {
+      noteCallStart(t, 'a1', bash('cat big', `c${i}`), T0 + i)
+      noteCallEnd(t, 'a1', `c${i}`, false, T0 + i, { text })
+    }
+
+    // Reading all 27 million characters 20 times would take far longer.
+    expect(performance.now() - began).toBeLessThan(500)
+  })
+
+  test('what a command prints is the same whenever it ran and however long it took', () => {
+    const first = 'ok 12 tests in 1.24s (setup 350 ms) at 2026-12-27T15:20:33.120Z, 15:20:33'
+    const later = 'ok 12 tests in 12.9s (setup 41 ms) at 2026-12-28T01:02:03.004Z, 01:02:03'
+
+    expect(resultOf(bash('npm test'), { text: first })).toBe(resultOf(bash('npm test'), { text: later }))
+    expect(resultOf(bash('npm test'), { text: first })).not.toBe(
+      resultOf(bash('npm test'), { text: first.replace('12 tests', '11 tests') }),
+    )
+    expect(resultOf(bash('node --test'), { text: '# pass 3\n# duration_ms 45.123' })).toBe(
+      resultOf(bash('node --test'), { text: '# pass 3\n# duration_ms 1207.4' }),
+    )
+  })
+
+  test('a time in a file is part of the file', () => {
+    expect(resultOf(read, { text: 'timeout: 5s' })).not.toBe(resultOf(read, { text: 'timeout: 9s' }))
+  })
+
+  test('why a call was refused is its result', () => {
+    const refused = resultOf(bash('rm -rf /'), { deny: 'not allowed' }, true)
+
+    expect(refused).toBeDefined()
+    expect(refused).toBe(resultOf(bash('rm -rf /'), { deny: 'not allowed' }, true))
+  })
+
+  test('is not known without an answer, or where the text is not all of it', () => {
+    expect(resultOf(read)).toBeUndefined()
+    expect(resultOf(read, { result: { type: 'text' } })).toBeUndefined()
+    expect(resultOf(read, { text: '' })).toBeUndefined()
+    expect(resultOf(read, { text: 'a picture', result: { type: 'image', file: {} } })).toBeUndefined()
+    expect(resultOf(bash('cat a.png'), { text: '', result: { stdout: '', isImage: true } })).toBeUndefined()
+    expect(
+      resultOf(call('m1', 'mcp__figma__shot', {}), {
+        text: 'here it is',
+        result: { content: [{ type: 'text', text: 'here it is' }, { type: 'image', data: 'AAAA' }], isError: false },
+      }),
+    ).toBeUndefined()
+    // A command that says nothing has said so.
+    expect(resultOf(bash('touch a'), { text: '' })).toBeDefined()
+  })
+
+  test('an odd answer is one that is not known, and never throws', () => {
+    for (const odd of [null, 7, 'text', [], { text: 9 }, { text: null, result: null }, { result: [null, 3] }]) {
+      expect(resultOf(read, odd as unknown as CallAnswer)).toBeUndefined()
+    }
+  })
+
+  test('what drives a screen is new each time it works', () => {
+    const t = spawned()
+    const press = { action: 'key', text: 'Tab' }
+
+    for (const id of ['k1', 'k2']) {
+      noteCallStart(t, 'a1', call(id, 'mcp__claude-in-chrome__computer', press), T0 + SECOND)
+      noteCallEnd(t, 'a1', id, false, T0 + 2 * SECOND, { text: 'Pressed key: Tab' })
+    }
+
+    const [one, two] = agentOf(t).recent
+
+    expect(one?.result).toBeDefined()
+    expect(one?.result).not.toBe(two?.result)
+  })
+})
+
+describe('what a call means for the ones after it', () => {
+  const effectOf = (tool: string, input: Record<string, unknown>): string | undefined =>
+    describeCall(call('c1', tool, input), '/repo', T0).effect
+
+  test('waiting, or looking at something that runs elsewhere, is a wait', () => {
+    for (const command of [
+      'sleep 30',
+      'sleep 30 && npm test',
+      'npm test; sleep 5',
+      'cd /repo && sleep $WAIT; cat a.json',
+      'while ! test -f done; do sleep 1; done',
+      'for i in 1 2 3; do\n  curl -s "localhost/?a=1&b=2"\n  sleep 5\ndone',
+      'make 2>&1; sleep 5',
+      'gh run view 7 --json status',
+      'gh pr checks 12',
+      'docker compose logs api',
+      'kubectl rollout status deploy/api',
+      'pgrep -f vite',
+      'tail -f out.txt',
+      'cd /repo && tail -n 50 build.log',
+      'grep -c done /tmp/run.out',
+    ]) {
+      expect([command, effectOf('Bash', { command })]).toEqual([command, 'waits'])
+    }
+
+    expect(effectOf('TaskOutput', { task_id: 'b1' })).toBe('waits')
+    expect(effectOf('Monitor', { command: 'x' })).toBe('waits')
+    expect(effectOf('mcp__ci__get_build_status', {})).toBe('waits')
+    expect(effectOf('Read', { file_path: '/tmp/tasks/b1.output' })).toBe('waits')
+  })
+
+  test('anything else is not', () => {
+    for (const command of [
+      'npm test',
+      'npm test 2>&1 | tail -20',
+      'npm test > run.log; cat src/a.ts',
+      'git status',
+      'grep -rn "sleep 5" src',
+      'grep -rn "console.log" src',
+      'npm start & sleep 3; curl localhost:3000',
+      'gh pr create --fill',
+      'kubectl apply -f a.yml',
+      'psql -c "select 1"',
+      'node watch-me.js',
+      'cat src/a.ts',
+    ]) {
+      expect([command, effectOf('Bash', { command })]).toEqual([command, undefined])
+    }
+
+    expect(effectOf('Read', { file_path: '/repo/src/log.ts' })).toBeUndefined()
+    expect(effectOf('Edit', { file_path: '/repo/run.log' })).toBeUndefined()
+    expect(effectOf('mcp__docs__search', { query: 'status' })).toBeUndefined()
+    expect(effectOf('Bash', { command: 7 })).toBeUndefined()
+  })
+
+  test('a command that may change something acts the first time it works', () => {
+    const t = spawned()
+    const made = (id: string, command: string, answer: CallAnswer | undefined, failed = false): string | undefined => {
+      noteCallStart(t, 'a1', bash(command, id), T0 + SECOND)
+      noteCallEnd(t, 'a1', id, failed, T0 + 2 * SECOND, answer)
+
+      return agentOf(t).recent.find(one => one.id === id)?.effect
+    }
+
+    expect(made('c1', 'npm install', { text: 'added 3' })).toBe('acts')
+    expect(made('c2', 'npm install', { text: 'added 3' })).toBeUndefined()
+    expect(made('c3', 'ls', { text: 'a.ts', isReadOnly: true })).toBeUndefined()
+    expect(made('c4', 'make', { text: 'no rule' }, true)).toBeUndefined()
+    // Nothing is known of what it did.
+    expect(made('c5', 'make all', undefined)).toBeUndefined()
+  })
+
+  test('an edit makes the last call of every other agent in the same folder outdated', () => {
+    const t = createTracker()
+    const last = (id: string): string | undefined => {
+      const agent = agentOf(t, id)
+
+      return (agent.running[0] ?? agent.recent[agent.recent.length - 1])?.effect
+    }
+
+    for (const agentId of ['editor', 'near', 'busy', 'waiting', 'acting']) {
+      noteSpawn(t, spawn({ agentId, cwd: '/repo' }), LIMITS, T0)
+    }
+
+    noteSpawn(t, spawn({ agentId: 'far', cwd: '/repo/.claude/worktrees/far' }), LIMITS, T0)
+    noteSpawn(t, spawn({ agentId: 'new', cwd: '/repo' }), LIMITS, T0)
+
+    for (const id of ['near', 'far']) {
+      noteCallStart(t, id, bash('npm test', `${id}-1`), T0 + SECOND)
+      noteCallEnd(t, id, `${id}-1`, true, T0 + 2 * SECOND, { text: '1 failed' })
+    }
+
+    noteCallStart(t, 'busy', bash('npm test', 'busy-1'), T0 + SECOND)
+    noteCallStart(t, 'waiting', bash('sleep 60', 'waiting-1'), T0 + SECOND)
+    noteCallStart(t, 'acting', bash('npm install', 'acting-1'), T0 + SECOND)
+    noteCallEnd(t, 'acting', 'acting-1', false, T0 + 2 * SECOND, { text: 'added 3' })
+    noteCallStart(t, 'editor', edit('/repo/a.ts', 'e1'), T0 + 3 * SECOND)
+
+    expect(last('near')).toBeUndefined()
+
+    noteCallEnd(t, 'editor', 'e1', false, T0 + 4 * SECOND)
+
+    expect(last('near')).toBe('outdated')
+    expect(last('busy')).toBe('outdated')
+    expect(last('waiting')).toBe('waits')
+    expect(last('acting')).toBe('acts')
+    // Another worktree holds other files, and an agent's own edit is known as such.
+    expect(last('far')).toBeUndefined()
+    expect(last('editor')).toBeUndefined()
+    expect(agentOf(t, 'new').recent).toEqual([])
+  })
+
+  test('an edit that failed makes nothing outdated', () => {
+    const t = createTracker()
+
+    noteSpawn(t, spawn({ agentId: 'editor' }), LIMITS, T0)
+    noteSpawn(t, spawn({ agentId: 'near' }), LIMITS, T0)
+    noteCallStart(t, 'near', bash('npm test', 'n1'), T0 + SECOND)
+    noteCallStart(t, 'editor', edit('/repo/a.ts', 'e1'), T0 + SECOND)
+    noteCallEnd(t, 'editor', 'e1', true, T0 + 2 * SECOND)
+
+    expect(agentOf(t, 'near').running[0]?.effect).toBeUndefined()
   })
 })
 

@@ -37,6 +37,7 @@ import {
   skipTime,
   syncList,
 } from './tracker'
+import type { CallAnswer } from './tracker'
 import {
   REPLY_SCHEMA,
   addUsage,
@@ -1493,16 +1494,18 @@ export const register: Register = on => {
     }
 
     let hasFailed = true
+    let answer: CallAnswer | undefined
 
     try {
       const ran = await next(e)
 
       hasFailed = ran.deny !== undefined || ran.isError === true
+      answer = ran
 
       return ran
     } finally {
       try {
-        noteCallEnd(tracker, agentId, callId, hasFailed, nowMs())
+        noteCallEnd(tracker, agentId, callId, hasFailed, nowMs(), answer)
       } catch (error) {
         report($, "noting a tool call's end", error)
       }

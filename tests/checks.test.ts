@@ -4,6 +4,7 @@ import type { Agent, Call, Limits } from '../types'
 
 import { clashing, ended, findProblems, looping, stalled } from '../hooks/checks'
 import { hash, resolvePath } from '../hooks/text'
+import { type CallAnswer, createTracker, noteCallEnd, noteCallStart, noteSpawn } from '../hooks/tracker'
 
 const LIMITS: Limits = {
   stallMinutes: 5,
@@ -52,7 +53,7 @@ function agent(over: Partial<Agent> = {}): Agent {
   }
 }
 
-/** A finished call that worked: `npm test auth.spec` unless told otherwise. */
+/** A finished call that worked: `npm test auth.spec` unless told otherwise, with the same result each time. */
 function call(over: Partial<Call> = {}): Call {
   const tool = over.tool ?? 'Bash'
   const summary = over.summary ?? 'npm test auth.spec'
@@ -66,6 +67,7 @@ function call(over: Partial<Call> = {}): Call {
     startedAt: NOW - 2 * MINUTE,
     endedAt: NOW - MINUTE,
     failed: false,
+    result: 'as before',
     ...over,
   }
 }
@@ -76,8 +78,16 @@ function inFlight(over: Partial<Call> = {}): Call {
 
   delete made.endedAt
   delete made.failed
+  delete made.result
 
   return made
+}
+
+/** The same call with a result nobody could read. */
+function unread(made: Call): Call {
+  const { result: _, ...rest } = made
+
+  return rest
 }
 
 /**
@@ -252,10 +262,11 @@ describe('looping', () => {
     expect(looping(agent(history(pass, pass, pass)), LIMITS)).toBeNull()
   })
 
-  test('a call still running counts as a call', () => {
-    const found = looping(agent(history(pass, pass, pass, inFlight())), LIMITS)
-
-    expect(found?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
+  test('a call still running is not counted yet: its result may be new', () => {
+    expect(looping(agent(history(pass, pass, pass, inFlight())), LIMITS)).toBeNull()
+    expect(looping(agent(history(pass, pass, pass, pass, inFlight())), LIMITS)?.evidence).toBe(
+      'made the same call 4 times: `npm test auth.spec`',
+    )
   })
 
   test('test, test, edit, test, test is normal work, not a loop', () => {
@@ -303,12 +314,8 @@ describe('looping', () => {
     })
   })
 
-  test('fail, fail, success, fail is not 3 in a row', () => {
-    const made = history(fail, fail, pass, fail)
-
-    // It is the same call 4 times, which is the other rule's business.
-    expect(looping(agent(made), FAILS_ONLY)).toBeNull()
-    expect(looping(agent(made), LIMITS)?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
+  test('fail, fail, success, fail is not 3 in a row, nor the same result 4 times', () => {
+    expect(looping(agent(history(fail, fail, pass, fail)), LIMITS)).toBeNull()
   })
 
   test('three different commands each failing once is not a loop', () => {
@@ -323,10 +330,33 @@ describe('looping', () => {
     expect(found?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
   })
 
-  test('an edit between the failures does not end the streak: only that call working does', () => {
-    const found = looping(agent(history(fail, edit, fail, edit, fail)), LIMITS)
+  test('an edit between the failures is a try at mending it: that takes twice as many failures', () => {
+    const tries = [1, 2, 3, 4, 5].flatMap(nr => [fail, { ...edit, sig: `Edit ${nr}` }])
 
-    expect(found?.evidence).toBe('`npm test auth.spec` failed 3 times in a row')
+    expect(looping(agent(history(...tries)), LIMITS)).toBeNull()
+    // Five edits, and it still fails in exactly the same way.
+    expect(looping(agent(history(...tries, fail)), LIMITS)?.evidence).toBe('`npm test auth.spec` failed 6 times in a row')
+  })
+
+  test('an edit after three failures ends the loop, and three more failures after it are one again', () => {
+    expect(looping(agent(history(fail, fail, fail, edit)), LIMITS)).toBeNull()
+    expect(looping(agent(history(fail, fail, edit, fail, fail)), LIMITS)).toBeNull()
+    expect(looping(agent(history(fail, fail, edit, fail, fail, fail)), LIMITS)?.evidence).toBe(
+      '`npm test auth.spec` failed 5 times in a row',
+    )
+  })
+
+  test('failing in another way after each edit is progress, however long it goes on', () => {
+    const made = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].flatMap(result => [{ ...fail, result }, edit])
+
+    expect(looping(agent(history(...made)), LIMITS)).toBeNull()
+  })
+
+  test('failing in another way with nothing done about it takes twice as many failures', () => {
+    const made = ['a', 'b', 'c', 'd', 'e', 'f'].map(result => ({ ...fail, result }))
+
+    expect(looping(agent(history(...made.slice(0, 5))), LIMITS)).toBeNull()
+    expect(looping(agent(history(...made)), LIMITS)?.evidence).toBe('`npm test auth.spec` failed 6 times in a row')
   })
 
   test('a call still running is not counted as a failure', () => {
@@ -345,6 +375,7 @@ describe('looping', () => {
 
     expect(looping(agent(history(ran, ran, ran)), LIMITS)).toBeNull()
     expect(looping(agent(history(ran, ran, editRan, ran, ran)), LIMITS)).toBeNull()
+    expect(looping(agent(history(ran, ran, ran, ran)), LIMITS)?.kind).toBe('looping')
   })
 
   test('an ended agent does not loop', () => {
@@ -372,7 +403,7 @@ describe('looping', () => {
   })
 
   test('of two repeated calls the one made more often is reported, then the one made last', () => {
-    const more = looping(agent(history(pass, pass, pass, pass, pass, status, status, status, status)), LIMITS)
+    const more = looping(agent(history(status, pass, pass, status, pass, status, pass, status, pass)), LIMITS)
     const level = looping(agent(history(pass, status, pass, status, pass, status, pass, status)), LIMITS)
 
     expect(more?.evidence).toBe('made the same call 5 times: `npm test auth.spec`')
@@ -409,22 +440,6 @@ describe('looping', () => {
     ]
 
     expect(looping(agent({ recent }), FAILS_ONLY)).toBeNull()
-  })
-
-  test('of calls that started together, the finished ones come before the ones still running', () => {
-    const together = NOW - 5 * MINUTE
-    const made = agent({
-      recent: [
-        call({ ...edit, id: 'call-1', startedAt: together }),
-        call({ id: 'call-3', startedAt: together + 1000 }),
-        call({ id: 'call-4', startedAt: together + 2000 }),
-        call({ id: 'call-5', startedAt: together + 3000 }),
-      ],
-      running: [inFlight({ id: 'call-2', startedAt: together })],
-    })
-
-    // The edit, then 4 runs. The other way round the edit would set the first run aside.
-    expect(looping(made, LIMITS)?.evidence).toBe('made the same call 4 times: `npm test auth.spec`')
   })
 
   test('loopSameCalls: 2 is respected', () => {
@@ -465,6 +480,314 @@ describe('looping', () => {
     expect(otherCall?.key).toBe(`looping:${ID}:0:${hash(status.sig)}`)
     expect(otherCall?.key).not.toBe(first?.key)
     expect(otherAgent?.key).toBe(`looping:b2c3d4e5f6071829:0:${hash(pass.sig)}`)
+  })
+})
+
+describe('looping: only a call that brings nothing new', () => {
+  const look = call({ summary: 'gh api runs/7' })
+  const status = call({ summary: 'git status' })
+  const lint = call({ summary: 'npm run lint' })
+  const editOf = (name: string): Call =>
+    call({ tool: 'Edit', summary: `edit src/${name}`, edits: `/repo/src/${name}`, result: `updated ${name}` })
+  const giving = (made: Call, ...results: string[]): Call[] => results.map(result => ({ ...made, result }))
+  const evidenceOf = (...made: Call[]): string | undefined => looping(agent(history(...made)), LIMITS)?.evidence
+
+  test('looking at something that changes is not a loop, and is one once it stops changing', () => {
+    const looks = giving(look, '10%', '25%', '40%', '55%', '70%', '85%', '100%')
+
+    expect(evidenceOf(...looks)).toBeUndefined()
+    // The last look gave 100% once already.
+    expect(evidenceOf(...looks, ...giving(look, '100%', '100%'))).toBeUndefined()
+    expect(evidenceOf(...looks, ...giving(look, '100%', '100%', '100%'))).toBe(
+      'made the same call 4 times: `gh api runs/7`',
+    )
+  })
+
+  test('something that goes back and forth changes each time', () => {
+    expect(evidenceOf(...giving(look, 'on', 'off', 'on', 'off', 'on', 'off', 'on', 'off', 'on'))).toBeUndefined()
+  })
+
+  test('`git status` between edits is normal work, also when it says the same each time', () => {
+    const made = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'].flatMap(name => [editOf(name), status])
+
+    expect(evidenceOf(...made)).toBeUndefined()
+  })
+
+  test('a check between pieces of other new work is not a loop', () => {
+    const reads = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'].map(name =>
+      call({ tool: 'Read', summary: `read src/${name}`, result: name }),
+    )
+
+    expect(evidenceOf(...reads.flatMap(read => [read, status]))).toBeUndefined()
+  })
+
+  test('reading a file again after it changed is not a loop, reading it unchanged is', () => {
+    const read = call({ tool: 'Read', summary: 'read src/a.ts' })
+
+    expect(evidenceOf(...giving(read, 'v1', 'v2', 'v3', 'v4', 'v5'))).toBeUndefined()
+    expect(evidenceOf(...giving(read, 'v1', 'v1', 'v2', 'v2', 'v3', 'v3'))).toBeUndefined()
+    expect(evidenceOf(...giving(read, 'v1', 'v1', 'v1', 'v1'))).toBe('made the same call 4 times: `read src/a.ts`')
+  })
+
+  test('two calls taking turns are a loop when neither says anything new', () => {
+    const turns = [status, lint, status, lint, status, lint]
+
+    expect(evidenceOf(...turns)).toBeUndefined()
+    expect(evidenceOf(...turns, status, lint)).toBe('made the same call 4 times: `npm run lint`')
+  })
+
+  test('two calls taking turns are none while one of them makes progress', () => {
+    const made = ['9 errors', '7 errors', '4 errors', '3 errors', '2 errors', 'clean'].flatMap(result => [
+      { ...lint, result },
+      status,
+    ])
+
+    expect(evidenceOf(...made)).toBeUndefined()
+  })
+
+  test('two edits that undo each other over and over are a loop', () => {
+    const undo = { ...editOf('a.ts'), sig: 'Edit back', summary: 'edit src/a.ts' }
+    const made = [editOf('a.ts'), undo, editOf('a.ts'), undo, editOf('a.ts'), undo, editOf('a.ts'), undo]
+
+    expect(evidenceOf(...made)).toBe('made the same call 4 times: `edit src/a.ts`')
+  })
+
+  test('the same edit made once more is still a reason to run the tests again', () => {
+    const made = [status, status, editOf('a.ts'), status, status, editOf('a.ts'), status, status]
+
+    expect(evidenceOf(...made)).toBeUndefined()
+  })
+
+  test('a call that waits is never a loop, whether it works or fails', () => {
+    const wait = call({ summary: 'sleep 30 && gh pr checks', effect: 'waits' })
+
+    expect(evidenceOf(wait, wait, wait, wait, wait, wait, wait, wait)).toBeUndefined()
+    expect(evidenceOf(...Array.from({ length: 8 }, () => ({ ...wait, failed: true })))).toBeUndefined()
+  })
+
+  test('a check made after each wait is no loop either', () => {
+    const wait = call({ summary: 'sleep 30', effect: 'waits' })
+    const made = Array.from({ length: 6 }, () => [wait, look]).flat()
+
+    expect(evidenceOf(...made)).toBeUndefined()
+  })
+
+  test('one that keeps failing after each wait is given twice as many tries', () => {
+    const wait = call({ summary: 'sleep 5', effect: 'waits' })
+    const refused = call({ summary: 'curl localhost:3000', failed: true })
+    const made = Array.from({ length: 6 }, () => [wait, refused]).flat()
+
+    expect(evidenceOf(...made.slice(0, 10))).toBeUndefined()
+    expect(evidenceOf(...made)).toBe('`curl localhost:3000` failed 6 times in a row')
+  })
+
+  test('a command that did something between the failures counts like an edit', () => {
+    const fail = call({ failed: true })
+    const patch = (nr: number): Call => call({ summary: `python3 patch-${nr}.py`, effect: 'acts' })
+
+    expect(evidenceOf(fail, patch(1), fail, patch(2), fail)).toBeUndefined()
+    expect(evidenceOf(fail, patch(1), fail, patch(2), fail, fail, fail)).toBe(
+      '`npm test auth.spec` failed 5 times in a row',
+    )
+  })
+
+  test('while others edit, looking again makes sense: that takes twice as many calls', () => {
+    const seen = { ...status, effect: 'outdated' as const }
+
+    expect(evidenceOf(seen, seen, seen, seen, seen, seen, seen)).toBeUndefined()
+    expect(evidenceOf(seen, seen, seen, seen, seen, seen, seen, seen)).toBe('made the same call 8 times: `git status`')
+    // Four in a row since the last edit of another agent.
+    expect(evidenceOf(status, seen, status, status, status)).toBeUndefined()
+    expect(evidenceOf(status, seen, status, status, status, status)).toBe('made the same call 6 times: `git status`')
+  })
+
+  test('an edit by another agent does not end a loop, only the agent itself can', () => {
+    const fail = call({ failed: true })
+    const lastFail: Call = { ...fail, effect: 'outdated' }
+
+    expect(evidenceOf(status, status, status, { ...status, effect: 'outdated' })).toBe(
+      'made the same call 4 times: `git status`',
+    )
+    expect(evidenceOf(fail, fail, lastFail)).toBe('`npm test auth.spec` failed 3 times in a row')
+    expect(evidenceOf(fail, fail, lastFail, editOf('a.ts'))).toBeUndefined()
+    expect(evidenceOf(status, status, status, status, editOf('a.ts'))).toBeUndefined()
+  })
+
+  test('failures while others edit take twice as many too', () => {
+    const fail = call({ failed: true, effect: 'outdated' })
+
+    expect(evidenceOf(fail, fail, fail, fail, fail)).toBeUndefined()
+    expect(evidenceOf(fail, fail, fail, fail, fail, fail)).toBe('`npm test auth.spec` failed 6 times in a row')
+  })
+
+  test('with results nobody could read, only calls made back to back are a loop', () => {
+    const blind = unread(status)
+    const other = unread(lint)
+
+    expect(evidenceOf(blind, blind, blind, blind)).toBe('made the same call 4 times: `git status`')
+    expect(evidenceOf(blind, other, blind, other, blind, other, blind, other, blind, other)).toBeUndefined()
+    expect(evidenceOf(blind, blind, other, blind, blind)).toBeUndefined()
+  })
+
+  test('with results nobody could read, any edit starts the failures over', () => {
+    const blind = unread(call({ failed: true }))
+    const made = Array.from({ length: 8 }, () => [blind, editOf('a.ts')]).flat()
+
+    expect(evidenceOf(...made)).toBeUndefined()
+    expect(evidenceOf(blind, blind, blind)).toBe('`npm test auth.spec` failed 3 times in a row')
+  })
+
+  test('a limit of 0 turns its rule off, and the other one stays', () => {
+    const fail = call({ failed: true })
+    const failing = agent(history(fail, fail, fail, fail, fail, fail, fail, fail))
+    const same = agent(history(status, status, status, status, status, status, status, status))
+
+    expect(looping(failing, { ...LIMITS, loopFailStreak: 0 })?.evidence).toBe(
+      'made the same call 8 times: `npm test auth.spec`',
+    )
+    expect(looping(same, { ...LIMITS, loopSameCalls: 0 })).toBeNull()
+    expect(looping(failing, { ...LIMITS, loopFailStreak: 0, loopSameCalls: 0 })).toBeNull()
+  })
+
+  test('four failures are the same call 4 times where only that rule is on', () => {
+    const fail = call({ failed: true })
+
+    expect(looping(agent(history(fail, fail, fail, fail)), { ...LIMITS, loopFailStreak: 0 })?.evidence).toBe(
+      'made the same call 4 times: `npm test auth.spec`',
+    )
+  })
+})
+
+describe('looping, as the session tells of it', () => {
+  type Step = [tool: string, input: Record<string, unknown>, answer: CallAnswer | string, hasFailed?: boolean]
+
+  const run = (command: string, answer: CallAnswer | string, hasFailed = false): Step => [
+    'Bash',
+    { command },
+    answer,
+    hasFailed,
+  ]
+  const read = (path: string, text: string): Step => ['Read', { file_path: path }, text]
+  const edit = (path: string, to: string): Step => [
+    'Edit',
+    { file_path: path, old_string: 'before', new_string: to },
+    `The file ${path} has been updated.`,
+  ]
+
+  /** What the check says of the first agent, after these calls of the two of them. */
+  function told(...made: Array<Step | { byAnother: Step }>): string | null {
+    const t = createTracker()
+    const spawn = { description: '', type: '', prompt: '', cwd: '/repo', isWorkflow: false, isResume: false }
+
+    noteSpawn(t, { ...spawn, agentId: 'one' }, LIMITS, NOW)
+    noteSpawn(t, { ...spawn, agentId: 'two' }, LIMITS, NOW)
+
+    made.forEach((step, at) => {
+      const agentId = 'byAnother' in step ? 'two' : 'one'
+      const [tool, input, answer, hasFailed] = 'byAnother' in step ? step.byAnother : step
+      const id = `call-${at}`
+
+      noteCallStart(t, agentId, { id, tool, input }, NOW + at * 10_000)
+      noteCallEnd(
+        t,
+        agentId,
+        id,
+        hasFailed === true,
+        NOW + at * 10_000 + 5000,
+        typeof answer === 'string' ? { text: answer } : answer,
+      )
+    })
+
+    const one = t.agents.get('one')
+
+    return one === undefined ? null : (looping(one, LIMITS)?.evidence ?? null)
+  }
+
+  test('a build watched with sleep, in every way that is written', () => {
+    for (const command of [
+      'sleep 30 && gh run view 7',
+      'sleep 60; tail -5 build.log',
+      'until curl -sf localhost:3000; do sleep 2; done',
+      'cd /repo && sleep 20 && cat status.json',
+      'gh run watch 7',
+      'gh pr checks 12',
+      'kubectl get pods',
+      'tail -20 /tmp/build.log',
+      'cat /tmp/tasks/b7.output',
+    ]) {
+      const same = run(command, 'in progress')
+      const failing = run(command, 'in progress', true)
+
+      expect([command, told(same, same, same, same, same, same, same)]).toEqual([command, null])
+      expect([command, told(failing, failing, failing, failing, failing, failing)]).toEqual([command, null])
+    }
+  })
+
+  test('test runs that differ only by how long they took are the same', () => {
+    const passed = (took: string, at: string): Step => run('npm test', `12 passed\nStart at ${at}\nDuration ${took} (setup 35ms)`)
+
+    expect(
+      told(passed('1.24s', '15:20:33'), passed('980ms', '15:21:07'), passed('2.1s', '15:21:40'), passed('11s', '15:22:02')),
+    ).toBe('made the same call 4 times: `npm test`')
+  })
+
+  test('test runs that fail in the same way three times are a loop, whatever is read in between', () => {
+    const failed = (took: string): Step => run('npm test', `1 failed, 11 passed in ${took}`, true)
+
+    expect(told(failed('1.2s'), read('/repo/a.ts', 'a'), failed('1.3s'), read('/repo/b.ts', 'b'), failed('1.4s'))).toBe(
+      '`npm test` failed 3 times in a row',
+    )
+  })
+
+  test('test, edit, test with fewer failures each time is progress', () => {
+    const made = [6, 5, 4, 3, 2, 1].flatMap(left => [run('npm test', `${left} failed`, true), edit('/repo/a.ts', `${left}`)])
+
+    expect(told(...made)).toBeNull()
+  })
+
+  test('a file another agent keeps changing may be read again and again', () => {
+    const made = [1, 2, 3, 4, 5].flatMap(nr => [
+      { byAnother: edit('/repo/notes.md', `v${nr}`) },
+      read('/repo/notes.md', `version ${nr}`),
+    ])
+
+    expect(told(...made)).toBeNull()
+  })
+
+  test('tests that fail until another agent is done are given time', () => {
+    const failed = run('npm test', '1 failed', true)
+    const made = [1, 2, 3, 4].flatMap(nr => [failed, { byAnother: edit(`/repo/${nr}.ts`, 'x') }])
+
+    expect(told(...made)).toBeNull()
+    expect(told(failed, failed, failed)).toBe('`npm test` failed 3 times in a row')
+  })
+
+  test('files changed by a command count as work between two failures', () => {
+    const failed = run('npm test', '1 failed', true)
+
+    expect(told(failed, run("sed -i '' s/a/b/ a.ts", ''), failed, run('npm install left-pad', 'added 1'), failed)).toBeNull()
+    // One that only looks does not.
+    expect(told(failed, run('ls', { text: 'a.ts', isReadOnly: true }), failed, failed)).toBe(
+      '`npm test` failed 3 times in a row',
+    )
+  })
+
+  test('a long wait for a server that a command starts itself is no wait: the same failure is a loop', () => {
+    const tried = run('npm start & sleep 3; curl localhost:3000', 'connection refused', true)
+
+    expect(told(tried, tried, tried)).toMatch(/failed 3 times in a row$/)
+  })
+
+  test('clicks and key presses answer the same each time and are no loop', () => {
+    const press: Step = ['mcp__claude-in-chrome__computer', { action: 'key', text: 'Tab' }, 'Pressed key: Tab']
+
+    expect(told(press, press, press, press, press, press)).toBeNull()
+  })
+
+  test('the same search with the same matches, over and over, is a loop', () => {
+    const search: Step = ['Grep', { pattern: 'TODO', path: 'src' }, 'src/a.ts:4: TODO']
+
+    expect(told(search, search, search, search)).toBe('made the same call 4 times: `Grep TODO`')
   })
 })
 

@@ -55,6 +55,56 @@ const HAND_IN = 'StructuredOutput'
 // id must never be drawn. The same shape agents.ts takes for one.
 const ID_LIKE = /^(?:agent[-_ ]?)?[0-9a-f]{8,}$/i
 
+// Characters read of a call's answer, half from its start and half from its
+// end: noting a long one costs no more than noting one of this length.
+const MAX_SEEN = 32_000
+// A moment (`2026-12-27T15:20:33.123Z`, `15:20:33`) or a duration (`1.24s`,
+// `350 ms`, `2 minutes`) in what a command prints: it differs at every run.
+const TIMES =
+  /\d{4}-\d\d-\d\d[T _]\d\d[:_]\d\d(?:[:_]\d\d(?:[.,_]\d+)?)?(?:Z|[+-]\d\d:?\d\d)?|\b\d{1,2}:\d\d:\d\d(?:[.,]\d+)?\b|\bduration_ms:? [\d.]+|\b\d+(?:[.,]\d+)?\s?(?:ns|us|\u00b5s|ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?)\b/g
+// The kinds of answer whose text is not all there is to it.
+const BEYOND_TEXT: ReadonlySet<unknown> = new Set(['image', 'audio', 'pdf', 'parts', 'resource'])
+// The tools that drive a screen. A click or a key press answers the same each
+// time, and what it did is only seen on that screen.
+const SCREENS = /^mcp__.*(?:browser|chrome|computer|playwright|puppeteer|simulator|terminal)/i
+
+// The tools that wait, or look at something that runs elsewhere.
+const WAITERS: ReadonlySet<string> = new Set([
+  'ArtifactCheck',
+  'BashOutput',
+  'CronList',
+  'FetchInboxMessage',
+  'GetTask',
+  'GitStatusCheck',
+  'ListAgents',
+  'McpEvents',
+  'McpTaskCheck',
+  'McpTaskResumePolling',
+  'Monitor',
+  'OtherAgentsCheck',
+  'Poll',
+  'ReadNotifications',
+  'ScheduleWakeup',
+  'TaskGet',
+  'TaskList',
+  'TaskOutput',
+  'ThreadsReadMessages',
+  'WaitForMcpServers',
+  'Yield',
+])
+const MCP_WAITERS = /^mcp__.*_(?:wait|poll|watch|status|progress|logs?)(?:_|$)/i
+// A `sleep` as a step of a command, also inside a loop. Not one that is only
+// mentioned, as in `grep "sleep 5"`.
+const SLEEP = /(?:^|[;&|({\n]|\b(?:do|then|else)\s)[ \t]*sleep\s+[\d.$"'{]/
+// Something was put in the background: a sleep after that gives it time to start.
+const IN_BACKGROUND = /[^&>|]&(?=\s)/
+// A command that shows how something is doing that runs elsewhere.
+const LOOKOUT =
+  /^\s*(?:wait|watch|pgrep|ps|jobs|lsof|gh\s+(?:run\s+(?:list|view|watch)|pr\s+(?:checks|status|view))|kubectl\s+(?:describe|get|logs|rollout|top|wait)|docker\s+(?:inspect|logs|ps|stats|top|wait|compose\s+(?:logs|ps|top))|tail\s+(?:-\S+\s+)*-\w*[fF])\b/
+// Reading a file, and the kind of file that something else is still writing.
+const READS_FILE = /^\s*(?:cat|grep|head|ls|rg|stat|tail|wc)\b/
+const GROWING = /(?<!console)\.(?:log|out|output)\b/
+
 // The words the engine has for where an agent stands and for why a turn ended.
 const STATES: readonly AgentState[] = [
   'pending',
@@ -139,7 +189,39 @@ export function describeCall(note: CallNote, cwd: string | undefined, now: numbe
     call.edits = resolvePath(path, folder)
   }
 
+  if (isWait(tool, input)) {
+    call.effect = 'waits'
+  }
+
   return call
+}
+
+/**
+ * True for a call that only passes the time, or looks at something that runs
+ * elsewhere (a build, a deploy, a log that grows). Making it again is no loop.
+ */
+function isWait(tool: string, input: Record<string, unknown>): boolean {
+  if (tool === 'Bash') {
+    const command = withoutSetup(input.command)
+
+    return typeof command === 'string' && isWaitCommand(command)
+  }
+
+  if (tool === 'Read' || tool === 'Grep') {
+    return GROWING.test(filled(tool === 'Read' ? input.file_path : input.path) ?? '')
+  }
+
+  return WAITERS.has(tool) || MCP_WAITERS.test(tool)
+}
+
+function isWaitCommand(command: string): boolean {
+  if (LOOKOUT.test(command) || (READS_FILE.test(command) && GROWING.test(command))) {
+    return true
+  }
+
+  const sleep = SLEEP.exec(command)
+
+  return sleep !== null && !IN_BACKGROUND.test(command.slice(0, sleep.index + sleep[0].length))
 }
 
 /** What an agent is waiting on the person for, in plain words. */
@@ -495,8 +577,30 @@ export function noteCallAllowed(t: Tracker, agentId: string, callId: string, now
   agent.lastActivityAt = now
 }
 
-/** A call has ended: it worked, or it errored or was refused. */
-export function noteCallEnd(t: Tracker, agentId: string, callId: string, failed: boolean, now: number): void {
+/** The parts of a `tool.call` result that say what came back of a call. */
+export type CallAnswer = {
+  /** The answer as the model reads it. */
+  text?: string
+  /** Why the call was refused. */
+  deny?: string
+  /** The tool's own record. Only looked at to see whether there is more to it than text. */
+  result?: unknown
+  /** True where the engine held that the call changes nothing. */
+  isReadOnly?: boolean
+}
+
+/**
+ * A call has ended: it worked, or it errored or was refused. `answer` is what
+ * came back of it, where that is known. Its text is never kept.
+ */
+export function noteCallEnd(
+  t: Tracker,
+  agentId: string,
+  callId: string,
+  failed: boolean,
+  now: number,
+  answer?: CallAnswer,
+): void {
   const agent = t.agents.get(agentId)
 
   if (agent === undefined) {
@@ -511,14 +615,96 @@ export function noteCallEnd(t: Tracker, agentId: string, callId: string, failed:
     agent.running.splice(agent.running.indexOf(call), 1)
     call.endedAt = now
     call.failed = failed === true
+    noteAnswer(agent, call, isRecord(answer) ? answer : undefined)
     keepRecent(agent, call)
 
     if (!call.failed && call.edits !== undefined) {
       keepEdit(agent, call.edits, now)
+      tellNeighbours(t, agent)
     }
   }
 
   agent.lastActivityAt = now
+}
+
+/** Keeps the little of a call's answer that the looping check needs. */
+function noteAnswer(agent: Agent, call: Call, answer: CallAnswer | undefined): void {
+  const result = fingerprint(call, answer)
+
+  if (result !== undefined) {
+    call.result = result
+  }
+
+  // A command can change files too, with `sed` or an install, say. One that was
+  // made before counts for nothing: that is what a loop is made of.
+  const mayAct = call.tool === 'Bash' && call.failed !== true && answer?.text !== undefined && answer.isReadOnly !== true
+
+  if (mayAct && call.effect === undefined && !agent.recent.some(earlier => earlier.sig === call.sig)) {
+    call.effect = 'acts'
+  }
+}
+
+/**
+ * What came back of a call in a few characters, so that equal means the same
+ * result: its length and a hash of its start and end. Undefined where that is
+ * not known, since then nothing can be said of it.
+ */
+function fingerprint(call: Call, answer: CallAnswer | undefined): string | undefined {
+  if (call.failed !== true && SCREENS.test(call.tool)) {
+    // One of a kind, so it always counts as something new.
+    return `seen ${call.id}`
+  }
+
+  const text = answer?.deny ?? answer?.text
+
+  if (typeof text !== 'string' || hasMoreThanText(answer?.result)) {
+    return undefined
+  }
+
+  // Only a command is known to say nothing when all is well.
+  if (text === '' && call.tool !== 'Bash') {
+    return undefined
+  }
+
+  const half = MAX_SEEN / 2
+  const seen = text.length <= MAX_SEEN ? text : text.slice(0, half) + text.slice(-half)
+  // What a command prints often holds the time it took. In a file or a page, a
+  // time that differs is a change like any other.
+  const plain = call.tool === 'Bash' ? seen.replace(TIMES, '~') : seen
+
+  return `${plain.length + text.length - seen.length}:${hash(plain)}`
+}
+
+/** True for an answer that holds a picture, a sound or a document: its text may be the same when they are not. */
+function hasMoreThanText(result: unknown): boolean {
+  if (isRecord(result) && (BEYOND_TEXT.has(result.type) || result.isImage === true)) {
+    return true
+  }
+
+  const blocks: unknown = isRecord(result) ? result.content : result
+
+  return Array.isArray(blocks) && blocks.slice(0, 100).some(block => isRecord(block) && BEYOND_TEXT.has(block.type))
+}
+
+/**
+ * An agent edited a file. For the others at work in the same folder that is a
+ * reason to look again, so it is noted on the last call each of them began.
+ */
+function tellNeighbours(t: Tracker, editor: Agent): void {
+  for (const agent of t.agents.values()) {
+    if (agent === editor || agent.cwd !== editor.cwd || !isActive(agent)) {
+      continue
+    }
+
+    const running = agent.running[agent.running.length - 1]
+    const finished = agent.recent[agent.recent.length - 1]
+    const last = (running?.startedAt ?? -1) >= (finished?.startedAt ?? -1) ? running : finished
+
+    // What the agent did itself, or waits for, says more.
+    if (last !== undefined && last.effect === undefined) {
+      last.effect = 'outdated'
+    }
+  }
 }
 
 /** A turn of a known agent has ended, with its final text and the reason. */

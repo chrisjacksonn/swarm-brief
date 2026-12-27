@@ -69,10 +69,28 @@ export function stalled(agent: Agent, limits: Limits, now: number): Problem | nu
 // Looping
 // ---------------------------------------------------------------------------
 
+// How much longer an agent is given while there is a sign of progress: this
+// many times the limit.
+const PATIENCE = 2
+
+/** A call that was made again with nothing gained. */
+type Streak = {
+  times: number
+  /** How many of them since the last sign of progress. */
+  since: number
+  /** The highest `since` has been, since the agent last did something about it. */
+  most: number
+  result?: string
+}
+
 /**
  * Looping: the same call failing `loopFailStreak` times in a row, or the same
- * call made `loopSameCalls` times with no successful edit in between. When
- * both are true the failures are reported: they say more about what is wrong.
+ * call made `loopSameCalls` times with the same result and nothing new in
+ * between. When both are true the failures are reported: they say more about
+ * what is wrong.
+ *
+ * A call that waits, or looks at something that runs elsewhere, is never a
+ * loop: it is made again because the answer may change.
  */
 export function looping(agent: Agent, limits: Limits): Problem | null {
   if (!isActive(agent)) {
@@ -104,62 +122,155 @@ export function looping(agent: Agent, limits: Limits): Problem | null {
   return null
 }
 
-/** For each sig: how many of its finished calls failed in a row, up to its latest one. */
-function failStreaks(calls: readonly Call[]): Map<string, number> {
-  const streaks = new Map<string, number>()
+/**
+ * For each sig: how many of its finished calls failed in a row, up to its
+ * latest one. Other calls in between do not end a streak, only this same call
+ * working does.
+ */
+function failStreaks(calls: readonly Call[]): Map<string, Streak> {
+  const streaks = new Map<string, Streak>()
 
   for (const call of calls) {
     // A call still running has not failed, and it does not end a streak either.
-    if (call.endedAt === undefined) {
-      continue
+    if (call.endedAt !== undefined && call.effect !== 'waits') {
+      if (call.failed === true) {
+        streaks.set(call.sig, failedAgain(streaks.get(call.sig), call))
+      } else {
+        streaks.delete(call.sig)
+      }
     }
 
-    // Other calls in between change nothing: only this same call working ends its streak.
-    streaks.set(call.sig, call.failed === true ? (streaks.get(call.sig) ?? 0) + 1 : 0)
+    // Trying again after an edit, a command that did something, or a wait makes sense.
+    if (call.effect === 'outdated') {
+      lookAgain(streaks)
+    } else if (call.effect !== undefined || isSuccessfulEdit(call)) {
+      startAnew(streaks)
+    }
   }
 
   return streaks
 }
 
-/** For each sig: how many times it was called since the last successful edit that was another call. */
-function sameCalls(calls: readonly Call[]): Map<string, number> {
-  const counts = new Map<string, number>()
+/**
+ * There are two signs of progress: something changed since the last failure,
+ * and it fails in another way now. Either one buys the agent time. Both
+ * together mean that it is getting somewhere, so the streak starts over. An
+ * unknown result is given the benefit of the doubt.
+ */
+function failedAgain(before: Streak | undefined, call: Call): Streak {
+  const { result } = call
+  const isOther = before?.result !== result
 
-  for (const call of calls) {
-    const count = (counts.get(call.sig) ?? 0) + 1
-
-    // A successful edit means work happened in between: test, edit, test is
-    // normal work and not a loop. So every other call starts again from zero.
-    if (isSuccessfulEdit(call)) {
-      counts.clear()
-    }
-
-    counts.set(call.sig, count)
+  if (before === undefined || (before.since === 0 && (isOther || result === undefined))) {
+    return { times: 1, since: 1, most: 1, result }
   }
 
-  return counts
+  return { ...oneMore(isOther ? { ...before, since: 0 } : before), result }
+}
+
+function oneMore({ times, since, most }: Streak): Streak {
+  return { times: times + 1, since: since + 1, most: Math.max(most, since + 1) }
+}
+
+/**
+ * For each sig: how many times it was made with the same result, up to its
+ * latest call. Any call that brings something new ends every streak: a call
+ * not made before that worked, or one that gives another result than last time.
+ * So two calls taking turns are a loop only when neither says anything new.
+ */
+function sameCalls(calls: readonly Call[]): Map<string, Streak> {
+  const streaks = new Map<string, Streak>()
+  // What each sig gave the last time, and the call made just before.
+  const last = new Map<string, string>()
+  let before = ''
+  // The edits among them.
+  const edits = new Set<string>()
+
+  for (const call of calls) {
+    // One still running is left out: its result may turn out to be new.
+    if (call.endedAt !== undefined) {
+      const outcome = `${call.failed === true} ${call.result ?? ''}`
+      const isWait = call.effect === 'waits'
+      // Without a result to compare, only calls made back to back count.
+      const isRepeat =
+        !isWait && last.get(call.sig) === outcome && (call.result !== undefined || before === call.sig)
+
+      if (isRepeat) {
+        // One ended by something new since then has only its last call left.
+        streaks.set(call.sig, oneMore(streaks.get(call.sig) ?? { times: 1, since: 0, most: 0 }))
+      } else {
+        // A call that fails the first time it is made gained nothing.
+        if (isWait || call.failed !== true || last.has(call.sig)) {
+          streaks.clear()
+        }
+
+        if (!isWait) {
+          streaks.set(call.sig, { times: 1, since: 1, most: 1 })
+        }
+      }
+
+      last.set(call.sig, outcome)
+      before = call.sig
+
+      // Made before or not, an edit is a reason to run a check again. Edits
+      // are no reason to edit again: undoing each other, they are a loop.
+      if (isSuccessfulEdit(call)) {
+        edits.add(call.sig)
+        startAnew(streaks, edits)
+      }
+    }
+
+    // Its own work was new, and ended every streak above. Another agent's is
+    // only a reason to look again.
+    if (call.effect === 'outdated') {
+      lookAgain(streaks)
+    }
+  }
+
+  return streaks
 }
 
 function isSuccessfulEdit(call: Call): boolean {
   return call.edits !== undefined && call.endedAt !== undefined && call.failed !== true
 }
 
+/** The agent did something, so what it tried before is worth trying again, but for the sigs in `except`. */
+function startAnew(streaks: ReadonlyMap<string, Streak>, except?: ReadonlySet<string>): void {
+  for (const [sig, streak] of streaks) {
+    if (except?.has(sig) !== true) {
+      streak.since = 0
+      streak.most = 0
+    }
+  }
+}
+
+/** Another agent did something. That gives a reason to look again, and no way out of a loop. */
+function lookAgain(streaks: ReadonlyMap<string, Streak>): void {
+  for (const streak of streaks.values()) {
+    streak.since = 0
+  }
+}
+
 /** A call an agent keeps making, and how many times. */
 type Repeat = { call: Call; times: number }
 
 /**
- * The call that repeats the most, once it reaches `floor`: the latest call of
- * the sig with the highest number in `perSig`. A tie goes to the sig that was
- * called last.
+ * The call that repeats the most, once it was made `limit` times with no sign
+ * of progress, or a multiple of that in spite of them: the latest call of the
+ * sig with the longest streak. A tie goes to the sig that was called last.
  */
-function mostRepeated(calls: readonly Call[], perSig: ReadonlyMap<string, number>, floor: number): Repeat | null {
+function mostRepeated(
+  calls: readonly Call[],
+  streaks: ReadonlyMap<string, Streak>,
+  limit: number,
+): Repeat | null {
   let most: Repeat | null = null
 
   for (const call of calls) {
-    const times = perSig.get(call.sig) ?? 0
+    const { times, most: reached } = streaks.get(call.sig) ?? { times: 0, most: 0 }
 
     // `>=` and not `>`: a later call takes over from an earlier one with the same number.
-    if (times >= floor && (most === null || times >= most.times)) {
+    if ((reached >= limit || times >= PATIENCE * limit) && (most === null || times >= most.times)) {
       most = { call, times }
     }
   }

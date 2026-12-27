@@ -78,6 +78,18 @@ export type Call = {
   failed?: boolean
   /** The absolute path this call edits, for Edit, Write and NotebookEdit. */
   edits?: string
+  /**
+   * What came back, as a short fingerprint: equal means "the same result".
+   * Absent while the call runs, and where the result is not known.
+   */
+  result?: string
+  /**
+   * What it means for the calls after it, where that is more than nothing.
+   * `waits`: it passes the time, or looks at something that runs elsewhere.
+   * `acts`: a command made for the first time that may have changed something.
+   * `outdated`: another agent edited a file since, so its result may not hold.
+   */
+  effect?: 'waits' | 'acts' | 'outdated'
 }
 
 /** Something an agent is waiting on the person for. */
