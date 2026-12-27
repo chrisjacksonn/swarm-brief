@@ -7,21 +7,20 @@
 
 <p align="center">One short brief on all your Claude Code subagents, in a pane beside the chat.</p>
 
-![The swarm-brief pane filling in while seven subagents work](assets/swarm-brief.gif)
+![Eight agents build a web shop. One starts looping, a click on Go to agent opens its screen, and the pane ends on what is left for you](assets/swarm-brief-demo.gif)
 
 ## Commands
 
 | You type | What happens |
 | --- | --- |
 | `/swarm-brief` | Live summary: who needs you, what's wrong, what's done |
-| `/swarm-brief <agent name>` | Sums up that one agent in a few lines |
+| `/swarm-brief demo` | Plays a made-up swarm, costs no tokens |
+| `/swarm-brief <agent name>` | Sums up that agent in a few lines |
 | `/swarm-brief ask <agent name> <message>` | Sends that agent your message |
 
-The pane also opens by itself at 4 running subagents if the terminal is at least 144 columns wide. Otherwise, type `/swarm-brief`.
+A colored strip shows every agent: green done, amber needs you, red wrong, gray working. Agents named after the same part share a row (`build checkout`, `fix checkout (2)`), and healthy rows fold into one line. Click any row to open it. A final wrap-up shows what is left for you.
 
-Agents that are simply working are listed with what they are doing right now. Click a line that is cut short to read all of it.
-
-When an agent needs you or looks wrong, a row above the prompt says so. Click it to go to that agent.
+The pane opens by itself at 4 running agents in a terminal 144+ columns wide.
 
 ## Install
 
@@ -29,35 +28,35 @@ When an agent needs you or looks wrong, a row above the prompt says so. Click it
 claude plugin install swarm-brief --marketplace chrisjacksonn/swarm-brief
 ```
 
+Then try `/swarm-brief demo` in Claude Code.
+
 To remove it: `claude plugin uninstall swarm-brief@swarm-brief`
 
 ## What it flags
 
-- **Needs you:** a permission prompt, question or plan has waited 10 seconds for you. Prompts for web fetches and searches are not seen.
-- **Stalled:** no activity for 5 minutes, with no tool call running.
-- **Looping:** the same tool call failed 3 times in a row, or was made 4 times with no successful edit in between.
-- **Clashing:** two agents at work edited the same file. Edits made by shell commands are not seen.
-- **Failed:** an agent failed, or was stopped before it finished.
+- **Needs you:** a permission prompt, question or plan has waited 10 seconds.
+- **Stalled:** no activity or running tool call for 5 minutes.
+- **Looping:** the same tool call failed 3 times in a row, or was made 4 times and brought nothing new.
+- **Clashing:** two agents at work edited the same file.
+- **Failed:** an agent failed or was stopped.
 
-These are plain rules. A small model (Haiku) only words what the agents found and the one-line read, at most once a minute.
+Each brings a popup and a row above the prompt. Click the row to open that agent.
 
-The numbers are in one block at the top of `hooks/register.tsx`.
+Not seen: web fetch and search prompts, and shell edits.
+
+The rules are plain code, with limits in `hooks/register.tsx`. A small model (Haiku) words the results and summary, at most once a minute, and judges which problems are still open. When in doubt, they stay open.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    cc["Claude Code<br/>agent events and agent list"] --> reg["register.tsx<br/>the wiring"]
+    cc["Claude Code<br/>agent events"] --> reg["register.tsx<br/>the wiring"]
     reg --> trk["tracker.ts<br/>one record per agent"]
     reg <--> cmd["commands.ts<br/>handles /swarm-brief"]
-    trk <--> past["past.ts<br/>kept in $.state for a reload"]
-    trk --> wrt["written.ts<br/>the Haiku call"]
-    trk --> chk["checks.ts<br/>the rules"]
-    wrt --> brf["brief.ts<br/>the words"]
-    chk --> brf
-    chk --> ntf["Notifications<br/>one per problem"]
-    trk --> ntf
+    trk <--> past["past.ts<br/>survives a reload"]
+    trk --> chk["checks.ts<br/>the rules"] --> brf["brief.ts<br/>the words"]
+    trk --> prt["parts.ts<br/>groups agents"] --> brf
+    prt --> wrt["written.ts<br/>the Haiku call"] --> brf
+    trk & chk --> alr["alerts.tsx<br/>row above the prompt"]
     brf --> pane["pane.tsx<br/>the pane"]
 ```
-
-`register.tsx` is the only file that talks to Claude Code: it makes every call and passes data between the others. The rest, also in `hooks/`, are plain functions.
