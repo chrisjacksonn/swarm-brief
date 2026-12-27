@@ -7,7 +7,7 @@
 
 <p align="center">One short brief on all your Claude Code subagents, in a pane beside the chat.</p>
 
-![Eight agents build a web shop. One starts looping, and a click on Go to agent opens its screen, where it asks what to do](assets/swarm-brief-stuck.gif)
+![Eight agents build a web shop. One starts looping, and a click on Go to agent opens its screen, where it asks what to do](assets/swarm-brief-in-action.gif)
 
 ## Commands
 
