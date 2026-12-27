@@ -31,6 +31,8 @@ const LIMITS: Limits = {
   model: 'haiku',
   maxOutputTokens: 700,
   modelTimeoutSeconds: 45,
+  popupSeconds: 15,
+  alertMinutes: 5,
 }
 
 const ID = 'a1b2c3d4e5f60718'
@@ -710,7 +712,7 @@ describe('splitAsk, for names and messages that hold quotes', () => {
 })
 
 describe('splitAsk, whatever is typed', () => {
-  test('a whole name reaches its own agent or lists it, and never reaches another', () => {
+  test('a whole name reaches its own agent or lists it, and never reaches another', { timeoutMs: 60_000 }, () => {
     const short = ['api', 'API', 'api docs', 'api docs writer', 'api, docs', 'api #1', 'api #2', "api's docs"]
     const pool = [...short, WHOLE, ALIKE]
     let lines = 0

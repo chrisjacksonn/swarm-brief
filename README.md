@@ -21,6 +21,8 @@ The pane also opens by itself at 4 running subagents if the terminal is at least
 
 Agents that are simply working are listed with what they are doing right now. Click a line that is cut short to read all of it.
 
+When an agent needs you or looks wrong, a row above the prompt says so. Click it to go to that agent.
+
 ## Install
 
 ```

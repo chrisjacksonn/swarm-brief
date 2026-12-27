@@ -31,6 +31,8 @@ const LIMITS: Limits = {
   model: 'haiku',
   maxOutputTokens: 2000,
   modelTimeoutSeconds: 45,
+  popupSeconds: 15,
+  alertMinutes: 5,
 }
 
 const T0 = 1_700_000_000_000

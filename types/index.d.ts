@@ -14,6 +14,10 @@ export type Limits = {
   loopFailStreak: number
   /** An unanswered permission ask counts as "needs you" after this many seconds. */
   needsYouAfterSeconds: number
+  /** How long a popup stays, in seconds. */
+  popupSeconds: number
+  /** How long the row above the prompt tells of a problem, in minutes. An ask stays until it is answered. */
+  alertMinutes: number
   /** The pane opens by itself once this many subagents are running. */
   autoOpenAgents: number
   /** The written part: at most one model call per this many seconds. */
@@ -269,6 +273,21 @@ export type Line = {
   full?: string
 }
 
+/** What the row above the prompt tells of, until it is over, opened or dismissed. */
+export type Alert = {
+  /** The key it was announced by (see Memo.notified). */
+  key: string
+  agentId: string
+  who: string
+  /** What follows the name: `needs you: wants to run git push`. */
+  text: string
+  isAsk: boolean
+  /** A workflow's agent cannot be put on screen, so its details are shown instead. */
+  isWorkflow: boolean
+  /** When it leaves by itself. Null for an ask. */
+  until: number | null
+}
+
 /** Everything the pane draws, already in words. */
 export type Brief = {
   /** False before any subagent has been seen. */
@@ -391,6 +410,7 @@ declare module 'claude-code' {
       past: Shaped<Past>
       /** The keys of the lines the person opened by a click. */
       open: Shaped<string[]>
+      alerts: Shaped<Alert[]>
     }
   }
 }

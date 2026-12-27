@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
-import type { Agent, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
+import type { Agent, Alert, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
 
 import { agentNames, finishedAt, isEnded, nameAgents, openAsks, outcome } from './agents'
 import { KIND_WORDS, briefText, buildBrief, findingFor } from './brief'
@@ -17,6 +17,7 @@ import {
   splitAsk,
 } from './commands'
 import type { Named } from './commands'
+import { drawAlerts, keepAlerts } from './alerts'
 import { drawPane, toggled } from './pane'
 import { pastKey, pastOf, rejoin, restorePast } from './past'
 import { clean, hash } from './text'
@@ -59,6 +60,10 @@ const LIMITS: Limits = {
   loopSameCalls: 4, // Looping: the same tool call with the same input this many times
   loopFailStreak: 3, // Looping: the same call failing this many times in a row
   needsYouAfterSeconds: 10, // A permission ask counts as "needs you" once it has waited this long
+
+  // Telling you about it
+  popupSeconds: 15, // How long the popup stays
+  alertMinutes: 5, // How long the row above the prompt shows a problem. A question stays until it is answered
 
   // The pane
   autoOpenAgents: 4, // The pane opens by itself once this many subagents are running
@@ -171,6 +176,9 @@ const pastAtom = atom({ plugin: 'swarm-brief', key: 'past' } as const, EMPTY_PAS
 const openAtom = atom({ plugin: 'swarm-brief', key: 'open' } as const, [] as string[], {
   shape: 'open-1',
 })
+const alertsAtom = atom({ plugin: 'swarm-brief', key: 'alerts' } as const, [] as Alert[], {
+  shape: 'alerts-1',
+})
 
 // ---------------------------------------------------------------------------
 // What the module holds between events. A reload starts these over; the memo
@@ -179,6 +187,7 @@ const openAtom = atom({ plugin: 'swarm-brief', key: 'open' } as const, [] as str
 
 const tracker = createTracker()
 let memo: Memo = EMPTY_MEMO
+let alerts: Alert[] = []
 
 // The clock, kept so the tool hooks need no call of their own to read it.
 let clockAt = 0
@@ -347,6 +356,7 @@ async function loadMemo($: EngineInterface): Promise<void> {
   openedForSwarm = past.paneOpenedFor
   remembered = pastMark()
   published = JSON.stringify(await read($, briefAtom))
+  alerts = await read($, alertsAtom)
 
   // What the model was told, and when it was last called: a reload buys no early call.
   sent = { ...memo.told }
@@ -503,6 +513,7 @@ async function lookOnce($: EngineInterface, mayWrite: boolean): Promise<void> {
     if (agents.length === 0) {
       // Nothing to watch. The pane is only touched if it still shows an old brief.
       await savePast($)
+      await saveAlerts($, [])
       await publish($, agents, [], now)
       failures = 0
 
@@ -634,7 +645,7 @@ const OLD_KEYS_KEPT = 200
 const MOST_IN_CLASH = 12
 
 /** Something to tell the person of, once: `keys` are what it is remembered by. */
-type Notice = { keys: string[]; text: string; isStop: boolean }
+type Notice = { keys: string[]; agentId: string; who: string; text: string; isAsk: boolean; isStop: boolean }
 
 /**
  * What a clash is remembered by: each pair of agents in it. The same two
@@ -662,7 +673,10 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
     for (const ask of openAsks(agent, LIMITS, now)) {
       found.push({
         keys: [`ask:${agent.id}:${ask.id}`],
-        text: `${names.get(agent.id) ?? 'An agent'} needs you: ${ask.what}`,
+        agentId: agent.id,
+        who: names.get(agent.id) ?? 'An agent',
+        text: `needs you: ${ask.what}`,
+        isAsk: true,
         isStop: false,
       })
     }
@@ -678,7 +692,10 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
       found.push({
         // Every other problem's key says which occurrence it is (see checks.ts).
         keys: problem.kind === 'clashing' ? pairsOf(problem.agentIds) : [problem.key],
-        text: `${who}: ${KIND_WORDS[problem.kind]}, ${problem.evidence}`,
+        agentId: problem.agentIds[0] ?? '',
+        who: `${who}:`,
+        text: `${KIND_WORDS[problem.kind]}, ${problem.evidence}`,
+        isAsk: false,
         isStop: problem.kind === 'stopped',
       })
     }
@@ -703,7 +720,12 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
     }
   }
 
+  // A key that is still on show.
+  const live = new Set(found.flatMap(notice => notice.keys))
+
   if (fresh.length === 0) {
+    await saveAlerts($, keepAlerts(alerts, [], live, now))
+
     return
   }
 
@@ -714,8 +736,6 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
   // Remembered before anything is shown, so nothing below can repeat one. A
   // key that is still on show is never dropped: dropped, it would be news
   // again at the next look.
-  const live = new Set(found.flatMap(notice => notice.keys))
-
   memo = {
     ...memo,
     notified: [
@@ -732,11 +752,73 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
     report($, 'remembering a notification', error)
   }
 
+  const workflows = new Set(agents.filter(agent => agent.isWorkflow).map(agent => agent.id))
+  const told = worth.map(notice => ({
+    key: notice.keys[0] ?? '',
+    agentId: notice.agentId,
+    who: notice.who,
+    text: notice.text,
+    isAsk: notice.isAsk,
+    isWorkflow: workflows.has(notice.agentId),
+    until: notice.isAsk ? null : now + LIMITS.alertMinutes * 60_000,
+  }))
+
+  await saveAlerts($, keepAlerts(alerts, told, live, now))
+
   if (worth.length > 0) {
     const more = worth.length > 3 ? ` (+${worth.length - 3} more)` : ''
 
     // Not awaited: the person's own notification hooks run first and may be slow.
-    void announce($, clean(`${worth.slice(0, 3).map(notice => notice.text).join(' | ')}${more}`, 400))
+    void announce($, clean(`${worth.slice(0, 3).map(notice => `${notice.who} ${notice.text}`).join(' | ')}${more}`, 400))
+  }
+}
+
+/** Keeps what the row above the prompt shows, and redraws it when that changed. Never throws. */
+async function saveAlerts($: EngineInterface, next: Alert[]): Promise<void> {
+  if (JSON.stringify(next) === JSON.stringify(alerts)) {
+    return
+  }
+
+  alerts = next
+
+  try {
+    await update($, alertsAtom, () => next)
+  } catch (error) {
+    report($, 'the row above the prompt', error)
+  }
+}
+
+/** A click on an alert: puts its agent on screen, or where that cannot be, its details in the pane. */
+async function goTo($: EngineInterface, alert: Alert): Promise<void> {
+  try {
+    // First of all: it only works while the click is being answered.
+    const isOnScreen = !alert.isWorkflow && (await $.ui.view({ agentId: alert.agentId })).deny === undefined
+
+    if (!isOnScreen) {
+      const key = `${alert.isAsk ? 'needs' : 'problems'}:${alert.who.replace(/:$/, '')}`
+
+      await update($, openAtom, open => (open.includes(key) ? open : toggled(open, key)))
+      await $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: PANE_ROWS })
+    }
+
+    // Seen now. A question stays until it is answered.
+    if (!alert.isAsk) {
+      await dismiss($, alert)
+    }
+  } catch (error) {
+    report($, 'opening an agent', error)
+  }
+}
+
+async function dismiss($: EngineInterface, alert: Alert): Promise<void> {
+  await saveAlerts($, alerts.filter(one => one.key !== alert.key))
+}
+
+async function backToMain($: EngineInterface): Promise<void> {
+  try {
+    await $.ui.view({})
+  } catch (error) {
+    report($, 'going back', error)
   }
 }
 
@@ -755,7 +837,7 @@ async function announce($: EngineInterface, text: string): Promise<void> {
 
   try {
     if (!isShown) {
-      $.ui.toast(text)
+      $.ui.toast(text, { timeoutMs: LIMITS.popupSeconds * 1000 })
     }
   } catch {
     // Nothing more to try.
@@ -1409,4 +1491,19 @@ export const register: Register = on => {
 
     return <Text dimColor>The swarm brief could not be drawn. Run /swarm-brief to try again.</Text>
   })
+
+  // Asked once for every mod with a row here: only this mod's own is drawn.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.plugin !== 'swarm-brief' || e.props.hasSurvey) {
+      return next(e)
+    }
+
+    const band = drawAlerts($.ui.resolve(e), await read($, alertsAtom), e.props.view.agentId, e.props.bodyColumns, {
+      onGo: alert => goTo($, alert),
+      onDismiss: alert => dismiss($, alert),
+      onBack: () => backToMain($),
+    })
+
+    return band ?? next(e)
+  }).catch(($, e, next) => next(e))
 }

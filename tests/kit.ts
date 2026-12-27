@@ -88,6 +88,10 @@ export function world(on: On, options: Options = {}) {
     closed: [] as string[],
     notified: [] as { at: number; text: string }[],
     toasts: [] as string[],
+    toastMs: [] as (number | undefined)[],
+    /** Every switch of the main view, and what is refused. */
+    views: [] as (string | undefined)[],
+    unviewable: [] as string[],
     logs: [] as string[],
     prompts: [] as { at: number; prompt: string }[],
     reply: '{"read":"On track: all agents are working.","findings":[]}',
@@ -145,8 +149,18 @@ export function world(on: On, options: Options = {}) {
   })
   on('ui.toast', (_, e) => {
     w.toasts.push(e.text ?? '')
+    w.toastMs.push(e.timeoutMs)
 
     return { value: undefined }
+  })
+  on('ui.view', (_, e) => {
+    if (e.agentId !== undefined && w.unviewable.includes(e.agentId)) {
+      return { value: { deny: 'no agent under that id' } }
+    }
+
+    w.views.push(e.agentId)
+
+    return { value: {} }
   })
   on('ui.log', (_, e) => {
     w.logs.push(e.text)

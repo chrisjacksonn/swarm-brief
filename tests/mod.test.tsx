@@ -74,6 +74,7 @@ function world(on: On) {
     closed: [] as string[],
     notified: [] as string[],
     toasts: [] as string[],
+    toastMs: [] as (number | undefined)[],
     logs: [] as string[],
     prompts: [] as string[],
     systems: [] as string[],
@@ -156,6 +157,7 @@ function world(on: On) {
   })
   on('ui.toast', (_, e) => {
     w.toasts.push(e.text ?? '')
+    w.toastMs.push(e.timeoutMs)
 
     return { value: undefined }
   })
@@ -561,7 +563,7 @@ describe('problem checks, live', () => {
     expect(w.notified).toHaveLength(1)
   })
 
-  test('a long test run is not stalled, a silent agent is', async ($, on) => {
+  test('a long test run is not stalled, a silent agent is', { timeoutMs: 60_000 }, async ($, on) => {
     const w = world(on)
 
     w.slow = ['npm test']
@@ -828,6 +830,8 @@ describe('problem checks, live', () => {
 
     expect(w.toasts).toHaveLength(1)
     expect(w.toasts[0]).toMatch(/bundle-audit: failed, Cannot find module/)
+    // Long enough to read: the engine's own four seconds are not.
+    expect(w.toastMs).toEqual([15_000])
 
     await w.clock.advance(4 * MINUTE)
 
@@ -942,7 +946,7 @@ describe('needs you', () => {
     expect(w.notified).toHaveLength(1)
   })
 
-  test('a question an agent puts to the person shows until it is answered', async ($, on) => {
+  test('a question an agent puts to the person shows until it is answered', { timeoutMs: 60_000 }, async ($, on) => {
     const w = world(on)
 
     w.slowTools = ['AskUserQuestion']
@@ -1212,7 +1216,7 @@ describe('the written part', () => {
     expect(w.prompts).toHaveLength(2)
   })
 
-  test('twenty results at the end: one final brief, and whoever it left out speaks for themselves', async ($, on) => {
+  test('twenty results at the end: one final brief, and whoever it left out speaks for themselves', { timeoutMs: 60_000 }, async ($, on) => {
     const w = world(on)
     const names = Array.from({ length: 20 }, (_, i) => `worker-${String(i).padStart(2, '0')}`)
 

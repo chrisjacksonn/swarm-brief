@@ -20,6 +20,8 @@ const LIMITS: Limits = {
   model: 'haiku',
   maxOutputTokens: 700,
   modelTimeoutSeconds: 45,
+  popupSeconds: 15,
+  alertMinutes: 5,
 }
 
 function agent(over: Partial<Agent> = {}): Agent {
