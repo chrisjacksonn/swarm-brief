@@ -241,12 +241,15 @@ describe('needs you', () => {
     ])
   })
 
-  test('at most three lines show, and the rest are counted', () => {
-    const agents = several(5, i => asking(`asker-${i}`, 'wants to run git push', 10 - i))
-    const brief = build({ agents })
+  test('every one is listed, and only a huge swarm is counted on', () => {
+    const agents = (count: number) => several(count, i => asking(`asker-${i}`, 'wants to run git push', 100 - i))
+    const brief = build({ agents: agents(12) })
 
-    expect(brief.needs.map(line => line.who)).toEqual(['asker-0', 'asker-1', 'asker-2'])
-    expect(brief.moreNeeds).toBe(2)
+    expect(brief.needs).toHaveLength(12)
+    expect(brief.needs[0]?.who).toBe('asker-0')
+    expect(brief.moreNeeds).toBe(0)
+    expect(build({ agents: agents(45) }).needs).toHaveLength(40)
+    expect(build({ agents: agents(45) }).moreNeeds).toBe(5)
   })
 
   test('a fresh ask and an ended agent get no line', () => {
@@ -303,12 +306,9 @@ describe('looks wrong', () => {
       { who: 'd', text: 'looping, ran npm test 5 times with the same input' },
       { who: 'a', text: 'failed, ended on an error: rate limited' },
       { who: 'b', text: 'stopped early, was stopped before it answered' },
-    ])
-    expect(brief.moreProblems).toBe(1)
-    // The fourth kind has its word too, when it is among the lines shown.
-    expect(build({ agents, problems: problems.slice(3) }).problems).toEqual([
       { who: 'c', text: 'stalled, quiet for 7m with no tool running' },
     ])
+    expect(brief.moreProblems).toBe(0)
   })
 
   test('one pair clashing on several files is one line that says how many more', () => {
@@ -350,13 +350,13 @@ describe('looks wrong', () => {
     ])
   })
 
-  test('at most three lines show, and the rest are counted', () => {
-    const names = ['stuck-0', 'stuck-1', 'stuck-2', 'stuck-3', 'stuck-4', 'stuck-5']
+  test('every one is listed, and only a huge swarm is counted on', () => {
+    const names = several(43, i => named(`stuck-${i}`)).map(one => one.name ?? '')
     const agents = names.map(name => named(name))
     const problems = names.map(name => problem('stalled', [name], 'quiet for 7m with no tool running'))
     const brief = build({ agents, problems })
 
-    expect(brief.problems.map(line => line.who)).toEqual(names.slice(0, 3))
+    expect(brief.problems.map(line => line.who)).toEqual(names.slice(0, 40))
     expect(brief.moreProblems).toBe(3)
   })
 
@@ -544,30 +544,15 @@ describe('since you last looked', () => {
     expect(build({ agents, memo: written(findings) }).since).toEqual([])
   })
 
-  test('at most three lines show, and the rest are counted', () => {
-    const agents = several(6, i => finished(`done-${i}`, 7 - i))
+  test('every one is listed, and only a huge swarm is counted on', () => {
+    const agents = (count: number) => several(count, i => finished(`done-${i}`, 7))
     const findings = [finding(['done-4', 'done-5'], 'The cache is never cleared.')]
-    const brief = build({ agents, memo: written(findings) })
+    const brief = build({ agents: agents(12), memo: written(findings) })
 
-    expect(brief.since).toEqual([
-      { who: 'done-4 + done-5', text: 'The cache is never cleared.' },
-      { who: 'done-3', text: 'finished' },
-      { who: 'done-2', text: 'finished' },
-    ])
-    expect(brief.moreSince).toBe(2)
-  })
-
-  test('asked for more lines, it shows what the pane has no room for', () => {
-    const agents = [
-      ...several(6, i => finished(`done-${i}`, 7 - i)),
-      ...several(5, i => asking(`asker-${i}`, 'wants to run git push', 9 - i)),
-    ]
-    const brief = build({ agents, maxLines: 40 })
-
-    expect(brief.since).toHaveLength(6)
+    expect(brief.since).toHaveLength(11)
     expect(brief.moreSince).toBe(0)
-    expect(brief.needs).toHaveLength(5)
-    expect(brief.moreNeeds).toBe(0)
+    expect(build({ agents: agents(45) }).since).toHaveLength(40)
+    expect(build({ agents: agents(45) }).moreSince).toBe(5)
   })
 })
 
@@ -585,7 +570,7 @@ describe('working on', () => {
       named('prices', { startedAt: 3, doing: { what: 'searching "nat gateway price"', at: NOW - 1000 } }),
       named('docdb', { startedAt: 1, doing: { what: 'reading docs.aws.amazon.com/documentdb', at: NOW - 4 * MINUTE } }),
       named('go-drivers', { startedAt: 2, running: [call('go test ./...', 3)] }),
-      named('fresh', { startedAt: 4 }),
+      named('fresh', { startedAt: 4, prompt: 'Check the account limits.\nReport two sentences.' }),
       named('lead', { startedAt: 5, state: 'waiting' }),
     ]
 
@@ -593,7 +578,8 @@ describe('working on', () => {
       { who: 'docdb', text: 'reading docs.aws.amazon.com/documentdb (4m ago)' },
       { who: 'go-drivers', text: 'go test ./... (for 3m)' },
       { who: 'prices', text: 'searching "nat gateway price"' },
-      { who: 'fresh', text: 'no tool used yet' },
+      // Nothing seen of it yet: its task says the most.
+      { who: 'fresh', text: 'Check the account limits.' },
       { who: 'lead', text: 'waiting on its own background work' },
     ])
   })
@@ -605,18 +591,12 @@ describe('working on', () => {
     expect(build({ agents, problems }).working.map(line => line.who)).toEqual(['busy'])
   })
 
-  test('takes the room the other sections leave, and says how many more there are', () => {
-    const busy = several(10, i => named(`busy-${i}`, { startedAt: i }))
-    const done = several(6, i => finished(`done-${i}`, 1))
-    const waiting = several(5, i => asking(`asker-${i}`, 'wants to run git push', 1))
-    const problems = busy.slice(0, 3).map(one => problem('looping', [one.name ?? ''], '`npm test` failed 4 times in a row'))
-    const shape = (brief: Brief) => [brief.working.length, brief.moreWorking]
+  test('every one is listed, and only a huge swarm is counted on', () => {
+    const busy = (count: number) => several(count, i => named(`busy-${i}`, { startedAt: i }))
 
-    expect(shape(build({ agents: busy }))).toEqual([7, 3])
-    expect(shape(build({ agents: [...busy, ...done] }))).toEqual([4, 6])
-    // A full brief has none to spare, so it stays as short as it was.
-    expect(shape(build({ agents: [...busy, ...done, ...waiting], problems }))).toEqual([0, 7])
-    expect(shape(build({ agents: [...busy, ...done], maxLines: 40 }))).toEqual([10, 0])
+    expect(build({ agents: busy(24) }).working).toHaveLength(24)
+    expect(build({ agents: busy(24) }).moreWorking).toBe(0)
+    expect(build({ agents: busy(45) }).moreWorking).toBe(5)
   })
 })
 
@@ -820,7 +800,7 @@ describe('briefText', () => {
   test('empty sections are left out whole', () => {
     const text = briefText(build({ agents: [named('busy')] }))
 
-    expect(text).toBe('1 agent: 0 done, 1 working, 0 need you\nWorking on:\n  busy: no tool used yet')
+    expect(text).toBe('1 agent: 0 done, 1 working, 0 need you\nWorking on:\n  busy: Scan the dependencies')
   })
 
   test('it holds every line the brief shows', () => {
@@ -842,10 +822,11 @@ describe('briefText', () => {
     expect(briefText(build({ agents, problems, memo: full }))).toBe(
       [
         '8 agents: 3 done, 1 working, 4 need you',
-        'Needs you +1 more:',
+        'Needs you:',
         '  asker-0: wants to run git push (9m)',
         '  asker-1: wants to run git push (8m)',
         '  asker-2: wants to run git push (7m)',
+        '  asker-3: wants to run git push (6m)',
         'Looks wrong:',
         '  stuck: stalled, quiet for 7m with no tool running',
         'Since you last looked (8m ago):',

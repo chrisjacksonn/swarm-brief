@@ -177,7 +177,7 @@ function summarize(tool: string, input: Record<string, unknown>, cwd: string | u
 function sayCall(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
   switch (tool) {
     case 'Bash':
-      return clean(input.command, 80)
+      return clean(withoutCd(input.command), 80)
     case 'Edit':
     case 'NotebookEdit':
     case 'Write':
@@ -238,6 +238,13 @@ function sayQuestion(input: Record<string, unknown>): string {
   const more = questions.length - 1
 
   return more > 0 ? `${quoted('asks', words)} (+${more} more)` : quoted('asks', words)
+}
+
+/** A command without the change of folder it opens with, which is long and says nothing of what it does. */
+function withoutCd(command: unknown): unknown {
+  return typeof command === 'string'
+    ? command.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*(?=\S)/, '')
+    : command
 }
 
 /** A web address short enough for one row: `docs.aws.amazon.com/.../failover.html`, its site and its page. */

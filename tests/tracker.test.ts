@@ -1567,6 +1567,14 @@ describe('describeCall', () => {
     expect(cut.slice(0, 201)).toBe(`${whole.slice(0, 200)}#`)
   })
 
+  test('the Bash summary leaves out the change of folder it opens with', () => {
+    expect(summary('Bash', { command: 'cd /Users/me/go/pkg/mod/driver@v2.11.0 && sed -n 1,9p doc.go' })).toBe('sed -n 1,9p doc.go')
+    expect(summary('Bash', { command: 'cd "/a b/c"; npm test' })).toBe('npm test')
+    // All there is to it, or not its start: kept.
+    expect(summary('Bash', { command: 'cd src' })).toBe('cd src')
+    expect(summary('Bash', { command: 'ls && cd src && ls' })).toBe('ls && cd src && ls')
+  })
+
   test('the Bash summary is the command on one line, cut when it is long', () => {
     expect(summary('Bash', { command: 'npm test \\\n  --watch' })).toBe('npm test \\ --watch')
     expect(Array.from(summary('Bash', { command: 'x'.repeat(200) }))).toHaveLength(80)

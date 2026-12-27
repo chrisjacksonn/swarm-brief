@@ -172,9 +172,12 @@ for (const surface of SURFACES) {
       expect(await propsOf('brief: 3 calls')).toMatchObject({ dimColor: true, size: 'footnote' })
       // The read is plain text: not dim, not bold, no color of its own.
       expect(read).toEqual({})
-      expect(boxes).toHaveLength(2)
+      expect(boxes).toHaveLength(3)
       expect(boxes[0]?.props).toMatchObject({ flexDirection: 'column' })
-      expect(boxes[1]?.props).toMatchObject({ flexDirection: 'row' })
+      // The sections scroll. The counts above them and the last row stay in place.
+      // (An app scrolls the whole pane by itself, so there the prop is left out.)
+      expect(boxes[1]?.props.overflowY).toBe(surface === 'terminal' ? 'scroll' : undefined)
+      expect(boxes[2]?.props).toMatchObject({ flexDirection: 'row' })
       await ui.unmount()
     })
 

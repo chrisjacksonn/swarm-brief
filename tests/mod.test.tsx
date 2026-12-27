@@ -1596,7 +1596,7 @@ describe('/swarm-brief', () => {
     expect(await drawn($)).not.toMatch(/Alpha result/)
   })
 
-  test('when the pane has no room for everything, /swarm-brief prints the whole brief', async ($, on) => {
+  test('the pane holds every agent, so /swarm-brief only answers with the counts', async ($, on) => {
     const w = world(on)
     const names = ['one', 'two', 'three', 'four', 'five']
 
@@ -1612,11 +1612,13 @@ describe('/swarm-brief', () => {
 
     const out = await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })
 
-    expect(await drawn($)).toMatch(/\+2 more/)
-    expect(out.text).toMatch(/6 agents: 5 done, 1 working, 0 need you/)
+    const pane = await drawn($)
+
+    expect(out.text).toBe('6 agents: 5 done, 1 working, 0 need you')
+    expect(pane).not.toMatch(/more/)
 
     for (const name of names) {
-      expect(out.text).toMatch(new RegExp(`${name}: Result of ${name}\\.`))
+      expect(pane).toMatch(new RegExp(`${name}: Result of ${name}\\.`))
     }
   })
 

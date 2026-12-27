@@ -51,13 +51,21 @@ export function drawPane(
     </Text>
   )
 
+  const hasLines = brief.needs.length + brief.problems.length + brief.working.length + brief.since.length > 0
+
   return (
     <Box flexDirection="column">
       <Text weight="bold">{brief.counts}</Text>
-      {section(ui, needsTitle, brief.needs)}
-      {section(ui, problemsTitle, brief.problems)}
-      {section(ui, sinceTitle, brief.since)}
-      {section(ui, workingTitle, brief.working, 1)}
+      {hasLines && (
+        // The part that scrolls when a large swarm does not fit. What stands
+        // above and below it stays in place.
+        <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
+          {section(ui, needsTitle, brief.needs)}
+          {section(ui, problemsTitle, brief.problems)}
+          {section(ui, workingTitle, brief.working, 1)}
+          {section(ui, sinceTitle, brief.since)}
+        </Box>
+      )}
       {brief.read !== null && <Text>{brief.read}</Text>}
       {brief.stale !== null && (
         <Text dimColor color="warning">

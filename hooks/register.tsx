@@ -103,8 +103,6 @@ const MAX_FINISHED_SENT = 20
 // The most findings held at once. Past it the oldest are dropped, and those
 // agents show the start of their own answer again.
 const MAX_FINDINGS_HELD = 60
-// The lines per section when /swarm-brief prints what the pane had no room for.
-const FULL_LINES = 40
 // The person's own typing: at the terminal, over Remote Control, or in an app
 // or script of theirs that runs Claude Code. Not another mod, a schedule, a
 // channel or another session, which can all run a command too.
@@ -381,8 +379,8 @@ async function saveMemo($: EngineInterface): Promise<void> {
   await update($, memoAtom, () => memo)
 }
 
-/** The brief in words, from what is known at `now`. `maxLines` is for a place with more room than the pane. */
-function briefOf(agents: Agent[], problems: Problem[], now: number, maxLines?: number): Brief {
+/** The brief in words, from what is known at `now`. */
+function briefOf(agents: Agent[], problems: Problem[], now: number): Brief {
   if (agents.length === 0) {
     // One fixed value, so nothing is rewritten as time passes.
     return EMPTY_BRIEF
@@ -396,7 +394,6 @@ function briefOf(agents: Agent[], problems: Problem[], now: number, maxLines?: n
     limits: LIMITS,
     now,
     isWrittenCurrent: swarmSignature({ agents, problems, limits: LIMITS, now }) === writtenFor(),
-    maxLines,
   })
 }
 
@@ -1065,7 +1062,7 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
   }
 
   // No pane, or more than it had room for: the whole brief, in the answer.
-  return briefText(briefOf(agents, problems, now, FULL_LINES))
+  return briefText(briefOf(agents, problems, now))
 }
 
 async function showAgent($: EngineInterface, query: string): Promise<string> {

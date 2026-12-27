@@ -21,18 +21,11 @@ export type BriefInput = {
    * so the read says how old it is. Left out, it counts as current.
    */
   isWrittenCurrent?: boolean
-  /** The most lines each section shows. Left out, the pane's three. */
-  maxLines?: number
 }
 
-// The most lines each section of the pane shows. With the counts, three
-// headers, the read and the last row, a brief with every section full comes
-// to 15 rows. What does not fit is counted in the header, and /swarm-brief prints it.
-const PANE_LINES = 3
-
-// The lines all sections share. What the others leave is for the agents that
-// are simply at work: seven of them in a calm swarm, none in a full brief.
-const SHARED_LINES = 7
+// The most lines each section holds. The pane scrolls, so this only keeps a
+// huge swarm's brief from growing without end; past it the header counts on.
+const MOST_LINES = 40
 
 // A backstop: an ask or a piece of evidence should arrive far shorter than this.
 const MAX_DETAIL = 200
@@ -61,15 +54,10 @@ export function buildBrief(input: BriefInput): Brief {
   // Named over every agent, not one swarm, so a name never changes.
   const names = nameAgents(agents)
   const current = agents.filter(agent => agent.swarm === input.swarm)
-  const max = input.maxLines ?? PANE_LINES
-  const needs = cap(needLines(agents, names, limits, now), max)
-  const wrong = cap(problemLines(input.problems, agents, names, memo.since), max)
-  const since = sinceLines(agents, names, memo, max)
-  const taken = needs.shown.length + wrong.shown.length + since.shown.length
-  const working = cap(
-    workingLines(current, input.problems, names, limits, now),
-    input.maxLines ?? Math.max(0, SHARED_LINES - taken),
-  )
+  const needs = cap(needLines(agents, names, limits, now), MOST_LINES)
+  const wrong = cap(problemLines(input.problems, agents, names, memo.since), MOST_LINES)
+  const since = sinceLines(agents, names, memo, MOST_LINES)
+  const working = cap(workingLines(current, input.problems, names, limits, now), MOST_LINES)
   const counts = countsLine(current, limits, now)
   // The read speaks of the swarm as it was counted then: new agents alone make it old.
   const isCurrent = input.isWrittenCurrent !== false && memo.written?.counts === counts
@@ -103,8 +91,8 @@ export function briefText(brief: Brief): string {
     brief.counts,
     ...sectionText('Needs you', brief.needs, brief.moreNeeds),
     ...sectionText('Looks wrong', brief.problems, brief.moreProblems),
-    ...sectionText(brief.sinceTitle, brief.since, brief.moreSince),
     ...sectionText('Working on', brief.working, brief.moreWorking),
+    ...sectionText(brief.sinceTitle, brief.since, brief.moreSince),
   ]
 
   for (const closing of [brief.read, brief.stale, brief.footer]) {
@@ -410,7 +398,8 @@ function doingWords(agent: Agent, now: number): string {
   const at = call?.startedAt ?? agent.doing?.at
 
   if (what === '' || at === undefined) {
-    return clean(agent.label, 110) || 'no tool used yet'
+    // Nothing seen of it yet, or not since a reload: then its task says the most.
+    return clean(agent.label, 110) || firstLine(agent.prompt, 110) || clean(agent.description, 110) || 'just started'
   }
 
   if (now - at < 60_000) {
