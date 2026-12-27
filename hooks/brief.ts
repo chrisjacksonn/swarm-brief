@@ -402,7 +402,7 @@ function countsOf({ current, input }: Swarm): string[] {
 
   return [
     `${cameOut('done')} done`,
-    ...(current.some(agent => outcome(agent) === undefined) ? [`${working} working`] : []),
+    ...(working > 0 ? [`${working} working`] : []),
     ...(needYou > 0 ? [`${needYou} ${needYou === 1 ? 'needs' : 'need'} you`] : []),
     ...(failed > 0 ? [`${failed} failed`] : []),
     ...(stopped > 0 ? [`${stopped} stopped`] : []),

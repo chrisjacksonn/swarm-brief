@@ -202,7 +202,7 @@ describe('an agent that waits on a permission', () => {
     await start($)
     await w.clock.advance(5 * SECOND)
 
-    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 0 working, 1 needs you/)
+    expect(await drawn($)).toMatch(/1 agent:?\s0 done, 1 needs you/)
     expect(await drawn($)).toMatch(/deployer:?\swants to run git push origin main/)
     expect(w.notified).toEqual([])
 

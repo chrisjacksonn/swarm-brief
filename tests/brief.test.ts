@@ -155,8 +155,8 @@ describe('title and counts', () => {
       finished('echo', 1),
     ])
 
-    expect(brief.counts).toBe('1 done, 0 working, 2 need you, 1 failed, 1 stopped')
-    expect(build([asking('alpha', 'wants to run git push', 2)]).counts).toBe('0 done, 0 working, 1 needs you')
+    expect(brief.counts).toBe('1 done, 2 need you, 1 failed, 1 stopped')
+    expect(build([asking('alpha', 'wants to run git push', 2)]).counts).toBe('0 done, 1 needs you')
   })
 
   test('an agent that rests after its turn has done its work, unless the turn broke off', () => {
