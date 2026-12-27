@@ -320,7 +320,7 @@ like any other.
 
 The keys of the object:
 - "counts": how many agents there are and where they stand. A total counts the finished ones too: only
-  "working" says how many still run.
+  "working", "stuck", "clashing" and "need you" ones still run.
 - "parts": every part of the project the agents work on. "state" is "needs a look" (a problem is open
   there), "in progress" or "settled", and "text" says what is open or going on. It was made before
   anyone read the results in "changed_agents".
@@ -384,7 +384,8 @@ coupons are combined."
 - A part has a problem when "parts" says it needs a look, or when a finding you just wrote about it is
   open. Never say that such a part is fine. The one exception: a finding you just wrote fixes that very
   problem and is not open.
-- While "counts" says that any agent is working, never say that everything is done.
+- While "counts" says that any agent is working, stuck, clashing or needs you, never say that everything
+  is done.
 - Judge it afresh from the data. Do not copy "previous_summary".
 
 Write plain text only: no Markdown, no line breaks, no agent ids.`

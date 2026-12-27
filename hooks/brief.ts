@@ -385,7 +385,7 @@ function titleOf({ current, partCount }: Swarm): string {
   return partCount < current.length ? `${agents} on ${plural(partCount, 'part', 'parts')}` : agents
 }
 
-/** `87 done`, `7 working`, `2 need you`, for the agents of the current swarm. */
+/** `87 done`, `6 working`, `1 stuck`, `2 need you`, for the agents of the current swarm. Each is counted once. */
 function countsOf({ current, input }: Swarm): string[] {
   if (current.length === 0) {
     return []
@@ -398,11 +398,21 @@ function countsOf({ current, input }: Swarm): string[] {
     current.filter(agent => outcome(agent) === how && !isAsking(agent)).length
   const failed = cameOut('failed')
   const stopped = cameOut('stopped')
-  const working = cameOut(undefined)
+  const atWork = current.filter(agent => outcome(agent) === undefined && !isAsking(agent))
+  const having = (...kinds: ProblemKind[]) =>
+    new Set(input.problems.filter(problem => kinds.includes(problem.kind)).flatMap(problem => problem.agentIds))
+  const stuckIds = having('stalled', 'looping')
+  const clashIds = having('clashing')
+  const stuck = atWork.filter(agent => stuckIds.has(agent.id)).length
+  // Two that clash are not stuck: they get on with it, in each other's way.
+  const clashing = atWork.filter(agent => clashIds.has(agent.id) && !stuckIds.has(agent.id)).length
+  const working = atWork.length - stuck - clashing
 
   return [
     `${cameOut('done')} done`,
     ...(working > 0 ? [`${working} working`] : []),
+    ...(stuck > 0 ? [`${stuck} stuck`] : []),
+    ...(clashing > 0 ? [`${clashing} clashing`] : []),
     ...(needYou > 0 ? [`${needYou} ${needYou === 1 ? 'needs' : 'need'} you`] : []),
     ...(failed > 0 ? [`${failed} failed`] : []),
     ...(stopped > 0 ? [`${stopped} stopped`] : []),

@@ -146,6 +146,20 @@ describe('title and counts', () => {
     expect(build([named('alpha')]).title).toBe('1 agent')
   })
 
+  test('stuck and clashing agents are not counted as working, and each agent counts once', () => {
+    const agents = [named('alpha'), named('bravo'), named('charlie'), named('delta'), asking('echo', 'wants to run git push', 2)]
+    const problems = [
+      problem('looping', ['alpha'], 'made the same call 4 times'),
+      problem('stalled', ['alpha', 'echo'], 'quiet for 7m'),
+      problem('clashing', ['alpha', 'bravo', 'charlie'], 'both edited src/app.ts'),
+    ]
+
+    expect(build(agents, [], { problems }).counts).toBe('0 done, 1 working, 1 stuck, 2 clashing, 1 needs you')
+    expect(build([named('alpha')], [], { problems: problems.slice(0, 1) }).counts).toBe('0 done, 1 stuck')
+    // The problem of one that is not in this swarm counts for nothing.
+    expect(build([named('delta')], [], { problems }).counts).toBe('0 done, 1 working')
+  })
+
   test('who needs you, failed and stopped are named only when there are some', () => {
     const brief = build([
       asking('alpha', 'wants to run git push', 2),

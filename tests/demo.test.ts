@@ -180,7 +180,7 @@ describe('at every moment', () => {
       expect(head).toContain(`${agents.length} agents${agents.length === parts ? '' : ` on ${parts} parts`}`)
       expect(done + needs + wrong + working).toBe(agents.length)
       expect(
-        counted(brief, /done/) + counted(brief, /working/) + counted(brief, /needs? you/) + counted(brief, /failed/),
+        [/done/, /working/, /stuck/, /needs? you/, /failed/].reduce((sum, what) => sum + counted(brief, what), 0),
       ).toBe(agents.length)
       // Every agent is in one group, once, and no part is in two.
       expect(shown.length).toBe(parts)
