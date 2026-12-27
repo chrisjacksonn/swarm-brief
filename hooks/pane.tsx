@@ -21,8 +21,9 @@ export type PaneView = {
 
 // The rows a line takes until it is opened.
 const CLOSED_ROWS = 2
-// The most opened lines remembered: far more than anyone keeps open at once.
-const MAX_OPEN = 60
+// The most lines open at once. The oldest closes by itself past it: one pane
+// may draw 100,000 characters in all, and an opened answer can hold 4,000.
+const MAX_OPEN = 10
 
 /** The opened lines after a press on one: opened, or closed again. */
 export function toggled(open: readonly string[], key: string): string[] {
@@ -135,30 +136,39 @@ function section(
 
 /** One line: who in bold, then what is said. One that does not fit is a button that opens it. */
 function row({ Box, Text, Button }: PaneElements, view: PaneView, key: string, line: Line): RenderElement {
-  const words = (text: string, maxLines?: number) => (
+  const words = (who: string, text: string, maxLines?: number) => (
     <Text maxLines={maxLines}>
-      <Text weight="bold">{line.who}</Text>
+      <Text weight="bold">{who}</Text>
       {`: ${text}`}
     </Text>
   )
 
   // The other surfaces draw a button's label alone, so there a line shows all of its text at once.
   if (view.surface !== 'terminal' && view.surface !== 'desktop') {
-    return words(line.text)
+    return words(line.who, line.text)
   }
 
   // Three cells at the right are the scrollbar's, one at the left is the
   // button's own mark. One to spare: a line that may be cut can be opened.
-  const isCut = line.full !== undefined || rowsOf(`${line.who}: ${line.text}`, view.columns - 5) > CLOSED_ROWS
+  const isCut =
+    line.full !== undefined ||
+    line.fullWho !== undefined ||
+    rowsOf(`${line.who}: ${line.text}`, view.columns - 5) > CLOSED_ROWS
 
   if (!isCut) {
-    return <Box paddingLeft={1}>{words(line.text, CLOSED_ROWS)}</Box>
+    return <Box paddingLeft={1}>{words(line.who, line.text, CLOSED_ROWS)}</Box>
   }
 
+  // A drawn text may not hold a line break, so each line of an answer is its own.
+  const [first = '', ...rest] = (line.full ?? line.text).split('\n')
+
+  // Without a label of its own a button counts its whole text twice.
   return (
-    <Button key={key} plain onPress={() => view.onToggle(key)}>
+    <Button key={key} label={line.who} plain onPress={() => view.onToggle(key)}>
       <Box flexDirection="column">
-        {view.open.includes(key) ? words(line.full ?? line.text) : words(line.text, CLOSED_ROWS)}
+        {view.open.includes(key)
+          ? [words(line.fullWho ?? line.who, first), ...rest.map(more => <Text>{more}</Text>)]
+          : words(line.who, line.text, CLOSED_ROWS)}
       </Box>
     </Button>
   )

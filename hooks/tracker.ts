@@ -25,8 +25,10 @@ const MAX_RECENT = 60
 const MAX_EDITED = 200
 // Characters kept of a final answer.
 const MAX_ANSWER = 4000
-// The most of a command or a question that is kept for a line the person opens.
+// The most of a command that is kept for a line the person opens, and of what
+// an agent asks: that one is read before it is approved, so it is kept whole.
 const MAX_FULL = 600
+const MAX_ASK = 4000
 // Past this many records the ended agents of earlier swarms are forgotten,
 // oldest first, until this many are left.
 const MAX_AGENTS = 400
@@ -963,7 +965,7 @@ function isFarewell(note: CallNote): boolean {
 function openAsk(agent: Agent, note: CallNote, now: number): void {
   if (!agent.asks.some(ask => ask.id === note.id)) {
     const what = describeAsk(note.tool, note.input, agent.cwd)
-    const full = describeAsk(note.tool, note.input, agent.cwd, MAX_FULL)
+    const full = describeAsk(note.tool, note.input, agent.cwd, MAX_ASK)
 
     agent.asks.push({ id: note.id, what, ...(full !== what && { full }), since: now })
   }

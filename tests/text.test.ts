@@ -216,9 +216,9 @@ describe('inWords', () => {
 })
 
 describe('allLines', () => {
-  test('a whole answer reads as one line, without its Markdown', () => {
+  test('a whole answer keeps its lines and loses its Markdown', () => {
     expect(allLines('## Result\n\n- **Lodash** is behind.\n- `ws` is not\n\nNothing else.', 200)).toBe(
-      'Result; Lodash is behind. ws is not; Nothing else.',
+      'Result\n- Lodash is behind.\n- ws is not\nNothing else.',
     )
     expect(allLines(undefined, 200)).toBe('')
     expect(Array.from(allLines('word '.repeat(50) + '\n' + 'more '.repeat(5000), 300)).length).toBeLessThanOrEqual(300)

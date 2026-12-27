@@ -566,9 +566,25 @@ describe('what an opened line says', () => {
     ]
 
     expect(full(build({ agents }).since)).toEqual([
-      'Prices; A gateway is $0.045 per hour. Data is $0.045 per GB',
+      'Prices\nA gateway is $0.045 per hour.\n- Data is $0.045 per GB',
       undefined,
     ])
+  })
+
+  test('a name that had to be cut is there in full, and one that fits is not repeated', () => {
+    const long = 'Get Aurora and RDS durability quotes'
+    const other = 'Check AWS quotes on durability claims'
+    const agents = [named(long), named('docs'), finished(other, 1), finished('b', 1), finished('c', 1)]
+    const memo = written([finding([other, 'b', 'c'], 'All quotes are exact.')])
+    const brief = build({ agents, memo, problems: [problem('clashing', ['docs', long], 'both edited a.ts')] })
+
+    expect(brief.problems[0]).toMatchObject({
+      who: 'Get Aurora and RDS durabili\u2026 + docs',
+      fullWho: `${long} + docs`,
+    })
+    expect(brief.since[0]).toMatchObject({ fullWho: `${other} + b + c`, text: 'All quotes are exact.' })
+    expect(build({ agents: [named(long)] }).working[0]?.fullWho).toBe(long)
+    expect(build({ agents: [named('docs')] }).working[0]?.fullWho).toBeUndefined()
   })
 
   test('a finding about several agents has no single answer to open', () => {
@@ -690,7 +706,7 @@ describe('names', () => {
     const findings = [{ agentIds: agents.map(one => one.id), text: 'Every package lacks a license.' }]
 
     expect(build({ agents, memo: written(findings) }).since).toEqual([
-      { who: 'summarize-package-0 + summarize-package-1 + 7 more', text: 'Every package lacks a license.' },
+      expect.objectContaining({ who: 'summarize-package-0 + summarize-package-1 + 7 more', text: 'Every package lacks a license.' }),
     ])
   })
 

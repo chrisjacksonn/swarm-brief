@@ -81,28 +81,31 @@ export function firstLine(text: unknown, max: number): string {
   return ''
 }
 
-/** A whole text on one line, without its Markdown markers, up to `max` characters. */
+/** A whole text without its Markdown markers or empty lines, up to `max` characters. Its list items keep a dash. */
 export function allLines(text: unknown, max: number): string {
   if (typeof text !== 'string') {
     return ''
   }
 
-  let said = ''
+  const lines: string[] = []
+  let length = 0
 
   for (const raw of text.split(/\r?\n/)) {
     const line = BARE.test(raw) ? '' : clean(unmarked(raw), max)
 
-    if (line !== '') {
-      // What was a line of its own must not run into the next one.
-      said += said === '' ? line : `${/[.,:;!?]$/.test(said) ? ' ' : '; '}${line}`
+    if (line === '') {
+      continue
     }
 
-    if (said.length > max) {
+    lines.push(/^\s*[-+*]\s/.test(raw) ? `- ${line}` : line)
+    length += line.length + 1
+
+    if (length > max) {
       break
     }
   }
 
-  return clip(said, max)
+  return clip(lines.join('\n'), max)
 }
 
 /**

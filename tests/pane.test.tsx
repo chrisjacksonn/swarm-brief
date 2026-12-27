@@ -72,12 +72,16 @@ const QUIET: Brief = {
 }
 
 /** Stands for the engine's store: the brief the mod reads while it draws. */
-function stored(on: On, brief: Brief): void {
-  on('state.get', (_, e, next) =>
-    e.plugin === 'swarm-brief' && e.key === 'brief'
-      ? { value: { value: { shape: 'brief-2', value: brief }, version: 1 } }
-      : next(e),
-  )
+function stored(on: On, brief: Brief, open?: string[]): void {
+  on('state.get', (_, e, next) => {
+    if (e.plugin === 'swarm-brief' && e.key === 'brief') {
+      return { value: { value: { shape: 'brief-2', value: brief }, version: 1 } }
+    }
+
+    return e.plugin === 'swarm-brief' && e.key === 'open' && open !== undefined
+      ? { value: { value: { shape: 'open-1', value: open }, version: 1 } }
+      : next(e)
+  })
 }
 
 for (const surface of SURFACES) {
@@ -291,6 +295,48 @@ describe('a line that does not fit', () => {
     })
   }
 
+  test('an opened line shows the whole name and keeps the lines of the answer', async ($, on) => {
+    const who = 'Get Aurora and RDS durabili\u2026'
+    const fullWho = 'Get Aurora and RDS durability quotes'
+
+    // The text fits: here it is only the name that was cut.
+    stored(on, { ...QUIET, since: [{ who, fullWho, text: 'Done.' }, { who: 'b', text: 'One.', full: 'One.\n- Two.\nThree.' }] })
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const texts = async () => (await ui.findAll({ type: 'Text' })).map(text => text.text)
+
+    expect(await texts()).toContain(`${who}: Done.`)
+    await ui.press({ key: `since:${who}` })
+    await ui.press({ key: 'since:b' })
+    expect(await texts()).toContain(`${fullWho}: Done.`)
+    expect(await texts()).toEqual(expect.arrayContaining(['b: One.', '- Two.', 'Three.']))
+    await ui.unmount()
+  })
+
+  test('the largest pane there can be is still drawn', async ($, on) => {
+    const many = (id: string) =>
+      Array.from({ length: 40 }, (_, i) => ({
+        who: `${id}-${i}`,
+        fullWho: `${id}-${i} ${'x'.repeat(190)}`,
+        text: 'word '.repeat(46).trim(),
+        full: 'a line of the answer\n'.repeat(190).trim(),
+      }))
+
+    // As many open as can be.
+    const open = Array.from({ length: 12 }, (_, i) => `since:s-${i}`).reduce<string[]>(toggled, [])
+
+    stored(on, { ...SAMPLE, needs: many('n'), problems: many('p'), working: many('w'), since: many('s') }, open)
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+    // Ten are open, 190 lines each, and the pane did not give way to its error text.
+    expect(await ui.findAll({ type: 'Text', text: /^a line of the answer$/ })).toHaveLength(10 * 189)
+    expect(await ui.find({ type: 'Text', text: /could not be drawn/ })).toBeUndefined()
+    // What is drawn last is what a pane over its limit would lose.
+    expect(await ui.find({ type: 'Button', key: 'caught-up' })).toBeDefined()
+    await ui.unmount()
+  })
+
   test('two lines about one agent open one at a time', async ($, on) => {
     stored(on, { ...QUIET, problems: [{ who: 'api', text: LONG }, { who: 'api', text: `${LONG} again` }] })
 
@@ -311,7 +357,7 @@ describe('a line that does not fit', () => {
       open = toggled(open, `working:agent-${i}`)
     }
 
-    expect(open).toHaveLength(60)
+    expect(open).toHaveLength(10)
     expect(open.at(-1)).toBe('working:agent-199')
     expect(toggled(['a', 'b'], 'a')).toEqual(['b'])
   })

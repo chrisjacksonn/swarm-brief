@@ -263,7 +263,9 @@ export type Tokens = { calls: number; input: number; output: number }
 export type Line = {
   who: string
   text: string
-  /** What an opened line says instead, where there is more to say than `text`. */
+  /** What an opened line calls them instead, where `who` had to be cut. */
+  fullWho?: string
+  /** What an opened line says instead, where there is more to say than `text`. May hold line breaks. */
   full?: string
 }
 

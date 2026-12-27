@@ -2,7 +2,7 @@
 
 import type { Agent, Brief, Limits, Line, Memo, Problem, ProblemKind } from '../types'
 
-import { finishedAt, nameAgents, openAsks, outcome } from './agents'
+import { agentNames, finishedAt, openAsks, outcome } from './agents'
 import { ago, allLines, clean, firstLine, kilo, plural } from './text'
 import { fingerprint } from './written'
 
@@ -29,8 +29,8 @@ const MOST_LINES = 40
 
 // A backstop: an ask or a piece of evidence should arrive far shorter than this.
 const MAX_DETAIL = 200
-// The most an opened line says.
-const MAX_FULL = 600
+// The most an opened line says: all that is kept of an answer.
+const MAX_FULL = 4000
 // The room the names at the start of a line may take, so that what follows them still shows.
 const NAMES_ROOM = 50
 // What the model writes for an agent whose data did not say what it found.
@@ -48,13 +48,14 @@ export const KIND_WORDS: Record<ProblemKind, string> = {
   clashing: 'clashing',
 }
 
-type Names = ReadonlyMap<string, string>
+/** What each agent is called: `name` where room is short, and all of it where it had to be cut. */
+type Names = ReadonlyMap<string, { name: string; full: string[] }>
 
 /** The whole brief in words, from what the tracker and the memo hold at `now`. */
 export function buildBrief(input: BriefInput): Brief {
   const { agents, memo, limits, now } = input
   // Named over every agent, not one swarm, so a name never changes.
-  const names = nameAgents(agents)
+  const names = agentNames(agents)
   const current = agents.filter(agent => agent.swarm === input.swarm)
   const needs = cap(needLines(agents, names, limits, now), MOST_LINES)
   const wrong = cap(problemLines(input.problems, agents, names, memo.since), MOST_LINES)
@@ -130,7 +131,15 @@ function cap(lines: readonly Line[], max: number): Capped {
 
 /** What an agent is called on screen: never its id. */
 function nameOf(names: Names, id: string): string {
-  return names.get(id) ?? 'unnamed agent'
+  return names.get(id)?.name ?? 'unnamed agent'
+}
+
+/** The names at the start of a line, and all of them in full where that says more. */
+function called(names: Names, ids: readonly string[], atLeast: number): Pick<Line, 'who' | 'fullWho'> {
+  const who = joinNames(ids.map(id => nameOf(names, id)), atLeast)
+  const fullWho = ids.map(id => names.get(id)?.full[0] ?? nameOf(names, id)).join(' + ')
+
+  return ids.length === 0 || fullWho === who ? { who } : { who, fullWho }
 }
 
 /** True when the agent finished at `since` or later: its run, or for one that rests, its latest turn. */
@@ -195,14 +204,14 @@ function countsLine(agents: readonly Agent[], limits: Limits, now: number): stri
 }
 
 /** A line, with what it says when opened if that is more. */
-function line(who: string, text: string, full: string): Line {
-  return full.length > text.length ? { who, text, full } : { who, text }
+function line(who: Pick<Line, 'who' | 'fullWho'>, text: string, full: string): Line {
+  return full.length > text.length ? { ...who, text, full } : { ...who, text }
 }
 
 /** One line per open ask of any active agent, the longest wait first. */
 function needLines(agents: readonly Agent[], names: Names, limits: Limits, now: number): Line[] {
   const waiting = agents.flatMap(agent =>
-    openAsks(agent, limits, now).map(ask => ({ who: nameOf(names, agent.id), ask })),
+    openAsks(agent, limits, now).map(ask => ({ who: called(names, [agent.id], 1), ask })),
   )
 
   return waiting
@@ -237,7 +246,8 @@ function problemLines(
 
     // By name, so the same pair always reads the same way round. Two names are
     // always there: a clash that names one agent does not say who it is with.
-    const who = joinNames(problem.agentIds.map(id => nameOf(names, id)).sort(), 2)
+    const byName = [...problem.agentIds].sort((a, b) => (nameOf(names, a) < nameOf(names, b) ? -1 : 1))
+    const who = called(names, byName, 2)
     const text = `${KIND_WORDS[problem.kind]}, ${clean(problem.evidence, MAX_DETAIL)}`
     // Told apart by who is in it and not by the words shown, which may be cut short.
     const party = [...problem.agentIds].sort().join('+')
@@ -249,7 +259,7 @@ function problemLines(
       continue
     }
 
-    const line = { who, text }
+    const line = { ...who, text }
 
     if (problem.kind === 'clashing') {
       clashes.set(party, { line, text, files: 1 })
@@ -342,7 +352,7 @@ function sinceLines(
     // Opened, an agent speaks for itself. A finding of several has no one answer to show.
     const full = entry.ids.length === 1 ? allLines(answer, MAX_FULL) : ''
 
-    return line(joinNames(entry.ids.map(id => nameOf(names, id)), 1), said === '' ? 'finished' : said, full)
+    return line(called(names, entry.ids, 1), said === '' ? 'finished' : said, full)
   })
 
   return { shown, more: entries.length - shown.length }
@@ -396,7 +406,7 @@ function workingLines(
   return agents
     .filter(agent => outcome(agent) === undefined && !flagged.has(agent.id) && openAsks(agent, limits, now).length === 0)
     .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))
-    .map(agent => line(nameOf(names, agent.id), doingWords(agent, now, 110), doingWords(agent, now, MAX_FULL)))
+    .map(agent => line(called(names, [agent.id], 1), doingWords(agent, now, 110), doingWords(agent, now, MAX_FULL)))
 }
 
 /** `searching "aurora failover time"`, with its age once that is worth saying. */
