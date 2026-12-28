@@ -228,6 +228,7 @@ test('draws the empty state when it is handed no brief at all', async ($, on) =>
       open: [],
       onToggle: () => undefined,
       detail: () => '',
+      onGo: () => undefined,
     }),
   )
 
@@ -247,6 +248,7 @@ describe('an opened row', () => {
         open,
         onToggle: () => undefined,
         detail,
+        onGo: () => undefined,
       }),
     )
   }
@@ -275,6 +277,38 @@ describe('an opened row', () => {
     const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
 
     expect(await textsOf(ui)).toEqual(expect.arrayContaining(['build', 'attack 1', 'All quotes match.', '- Two.']))
+    await ui.unmount()
+  })
+
+  test('a part that needs a look says at once what is wrong, with one way to its agent', async ($, on) => {
+    const open = (id: string, go: 'agent' | 'chat'): Step => ({ ...step(id, `fix ${id}`, 'early move\u2026', true), mark: 'needs', go })
+    const one = part('redis', 'early move\u2026', [step('a', 'build', 'built'), open('b', 'chat'), open('c', 'agent')], {
+      mark: 'needs',
+      full: 'early move counts as valid',
+      lead: 'b',
+    })
+
+    drawing(on, { ...EMPTY, look: [one] }, id => `early move counts as valid\nWhat to do about ${id}.`, ['part:redis'])
+
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
+    const drawn = await textsOf(ui)
+
+    expect(drawn.filter(text => text === 'early move counts as valid')).toHaveLength(1)
+    expect(drawn).toContain('What to do about b.')
+    expect(drawn).not.toContain('What to do about c.')
+    expect((await ui.findAll({ type: 'Button', text: 'Ask in chat' })).map(found => found.key)).toEqual(['go:b'])
+    expect(await ui.findAll({ type: 'Button', text: 'Go to agent' })).toHaveLength(0)
+    await ui.unmount()
+  })
+
+  test('a closed row has no such button', async ($, on) => {
+    const one = part('redis', 'early move\u2026', [{ ...step('b', 'redis', 'early move\u2026', true), mark: 'needs', go: 'chat' }], { lead: 'b' })
+
+    drawing(on, { ...EMPTY, look: [one] }, () => 'early move', [])
+
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
+
+    expect(await ui.findAll({ type: 'Button', text: 'Ask in chat' })).toHaveLength(0)
     await ui.unmount()
   })
 

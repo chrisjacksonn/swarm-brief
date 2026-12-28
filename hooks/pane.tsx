@@ -19,6 +19,8 @@ export type PaneView = {
   onToggle: (key: string) => unknown
   /** All there is to say of one agent. '' when it is not known any more. May hold line breaks. */
   detail: (agentId: string) => string
+  /** Puts the agent on screen, or where that cannot be, a message about it in the main chat's prompt. */
+  onGo: (agentId: string) => unknown
 }
 
 // The most rows a section shows until the person asks for the rest. What is in
@@ -94,7 +96,7 @@ export function drawPane(
     ...(isFolded ? [] : brief.settled),
   ]
   const longest = Math.max(0, ...named.map(part => Array.from(part.name).length))
-  const width = Math.min(longest, NAME_CELLS, Math.max(8, Math.floor(view.columns * 0.4)))
+  const width = Math.min(longest, NAME_CELLS, Math.max(8, Math.floor(view.columns * 0.3)))
 
   return (
     <Box flexDirection="column">
@@ -283,11 +285,17 @@ function partRows(ui: PaneElements, view: PaneView, part: Part, width: number): 
     // One agent: what it said comes straight under the row.
     const hasMore = only.hasMore || part.fullName !== undefined
 
-    return [row(ui, view, { key, mark: part.mark, name, width, text: part.text, detail: detailOf(view, only, isOpen), hasMore })]
+    const detail = detailOf(view, only, isOpen)
+
+    return [row(ui, view, { key, mark: part.mark, name, width, text: part.text, detail, hasMore, go: isOpen ? only : undefined })]
   }
 
   const text = isOpen ? (part.full ?? part.text) : part.text
-  const drawn = [row(ui, view, { key, mark: part.mark, name, width, text, detail: null, hasMore: true, isOpen })]
+  // Opened, it says at once what is wrong and offers the way to the agent it is about.
+  const lead = isOpen ? part.steps.find(step => step.id === part.lead) : undefined
+  const more = lead === undefined ? [] : view.detail(lead.id).split('\n').filter(line => line !== '' && !text.includes(line))
+  const detail = isOpen ? [text, ...more].join('\n') : null
+  const drawn = [row(ui, view, { key, mark: part.mark, name, width, text, detail, hasMore: true, go: lead })]
 
   if (isOpen) {
     const steps = part.steps.slice(0, MOST_STEPS)
@@ -304,6 +312,8 @@ function partRows(ui: PaneElements, view: PaneView, part: Part, width: number): 
             text: step.text,
             detail: detailOf(view, step, view.open.includes(stepKey(step.id))),
             hasMore: step.hasMore,
+            // The one the part is about has its button right under the part.
+            go: view.open.includes(stepKey(step.id)) && step !== lead ? step : undefined,
           }),
         )}
         {part.steps.length > steps.length && <Text dimColor>{` +${part.steps.length - steps.length} more`}</Text>}
@@ -329,12 +339,30 @@ type Row = {
   text: string
   detail: string | null
   hasMore: boolean
-  /** A part that is opened to its agents: its text is shown in full. */
-  isOpen?: boolean
+  /** The agent to offer a way to, under an opened row. Only one there is something to do about gets it. */
+  go?: Step
+}
+
+/** The way to an agent, or for one that cannot be talked to, to the main chat. */
+function goButton({ Box, Button }: PaneElements, view: PaneView, { go }: Row): RenderElement | null {
+  if (go?.go === undefined) {
+    return null
+  }
+
+  return (
+    <Box paddingLeft={5}>
+      <Button
+        key={`go:${go.id}`}
+        label={go.go === 'agent' ? 'Go to agent' : 'Ask in chat'}
+        onPress={() => view.onGo(go.id)}
+      />
+    </Box>
+  )
 }
 
 /** One row: its mark, the name in a column of its own, then a few words. A button wherever a click shows more. */
-function row({ Box, Text, Button }: PaneElements, view: PaneView, one: Row): RenderElement {
+function row(ui: PaneElements, view: PaneView, one: Row): RenderElement {
+  const { Box, Text, Button } = ui
   // Opened, the first line takes the place of the few words and the rest comes
   // under it. A drawn text may not hold a line break, so each line is its own.
   const [text = one.text, ...lines] = one.detail === null ? [one.text] : one.detail.split('\n')
@@ -353,6 +381,7 @@ function row({ Box, Text, Button }: PaneElements, view: PaneView, one: Row): Ren
         {lines.map(line => (
           <Text>{line}</Text>
         ))}
+        {goButton(ui, view, one)}
       </Box>
     )
   }
@@ -373,7 +402,7 @@ function row({ Box, Text, Button }: PaneElements, view: PaneView, one: Row): Ren
           <Text weight="bold">{one.name}</Text>
         </Box>
         <Box flexShrink={1}>
-          <Text maxLines={one.detail === null && one.isOpen !== true ? CLOSED_ROWS : undefined}>{text}</Text>
+          <Text maxLines={one.detail === null ? CLOSED_ROWS : undefined}>{text}</Text>
         </Box>
       </Box>
       {lines.length > 0 && (
@@ -391,9 +420,19 @@ function row({ Box, Text, Button }: PaneElements, view: PaneView, one: Row): Ren
   }
 
   // Without a label of its own a button counts its whole text twice.
-  return (
+  const button = (
     <Button key={one.key} label={one.name} plain onPress={() => view.onToggle(one.key)}>
       {words}
     </Button>
+  )
+  const go = goButton(ui, view, one)
+
+  return go === null ? (
+    button
+  ) : (
+    <Box flexDirection="column">
+      {button}
+      {go}
+    </Box>
   )
 }

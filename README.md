@@ -18,7 +18,7 @@
 | `/swarm-brief <agent name>` | Sums up that agent in a few lines |
 | `/swarm-brief ask <agent name> <message>` | Sends that agent your message |
 
-A colored strip shows every agent: green done, amber needs you, red wrong, gray working or stopped. Agents named after the same part share a row (`build checkout`, `fix checkout (2)`), and healthy rows fold into one line. Click any row to open it. A final wrap-up shows what is left for you.
+A colored strip shows every agent: green done, amber needs you, red wrong, gray working or stopped. Agents named after the same part share a row (`build checkout`, `fix checkout (2)`), and healthy rows fold into one line. Click any row to open it. An open problem comes with a button that takes you to the agent, or puts a message about it in your prompt if the agent is gone. A final wrap-up shows what is left for you.
 
 The pane opens by itself at 4 running agents in a terminal 144+ columns wide.
 

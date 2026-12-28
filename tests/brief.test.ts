@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Agent, Brief, Finding, Limits, Memo, Part, Problem } from '../types'
 
-import { briefText, buildBrief, findingFor, partNotes, settledNote, stepDetail, stoppedNote, swarmMark } from '../hooks/brief'
+import { briefText, buildBrief, chatDraft, findingFor, partNotes, settledNote, stepDetail, stoppedNote, swarmMark } from '../hooks/brief'
 import type { BriefInput } from '../hooks/brief'
 import { fingerprint } from '../hooks/written'
 
@@ -209,8 +209,8 @@ describe('needs a look', () => {
       'echo: asks "Drop the table?" (3m)',
       'delta: wants to run git push (1m)',
       'charlie: stalled, quiet for 7m',
-      'bravo: failed, ended with an error',
-      'alpha: Totals are wrong above ten items',
+      'bravo: failed, ended with an error\u2026',
+      'alpha: Totals are wrong above ten items\u2026',
     ])
     expect(brief.progress).toEqual([])
     expect(brief.settled).toEqual([])
@@ -446,7 +446,7 @@ describe('when the swarm is over', () => {
       title: 'Swarm finished in 14m',
       counts: '3 agents on 2 parts \u00b7 2 done \u00b7 1 failed \u00b7 3 files edited',
     })
-    expect(rows(brief.look)).toEqual(['alpha: failed, no test database'])
+    expect(rows(brief.look)).toEqual(['alpha: failed, no test database\u2026'])
     expect(briefText(brief)).toMatch(/Left for you:\n {2}alpha: failed/)
   })
 
@@ -590,6 +590,49 @@ describe('what an opened row says', () => {
     )
     expect(detail(agent, [finding(['alpha'], 'All 40 quotes match')])).toBe('All 40 quotes match.\n- One.\n- Two.')
     expect(build([agent]).settled[0]?.steps[0]?.hasMore).toBe(true)
+  })
+
+  test('it is the few sentences the model gave, never the whole answer', () => {
+    const agent = finished('alpha', 1, { answer: `findings: what: ${'if s != nil && s.Status == Pending. '.repeat(60)}` })
+    const said = 'A power cut can count as valid although no power was cut. Ask again after the move.'
+
+    expect(detail(agent, [finding(['alpha'], 'early move counts as valid', { isOpen: true, detail: said })])).toBe(
+      `early move counts as valid\n${said}`,
+    )
+    // The model had no more to say: then neither has the row.
+    expect(detail(agent, [finding(['alpha'], 'nothing found', { detail: '' })])).toBe('nothing found')
+  })
+
+  test('without the model it is the start of the answer, in whole sentences', () => {
+    const said = detail(finished('alpha', 1, { answer: 'The totals are wrong above ten items. '.repeat(40) }))
+
+    expect(said.length <= 240).toBe(true)
+    expect(said).toMatch(/above ten items\.$/)
+  })
+
+  test('an agent there is something to do about always opens, and says where the person can go', () => {
+    const steps = (agent: Agent) =>
+      build([agent], [finding(['alpha'], 'Totals are wrong', { isOpen: true })]).look.flatMap(part => part.steps)
+
+    expect(steps(asking('alpha', 'wants to run ls', 2))).toMatchObject([{ hasMore: true, go: 'agent' }])
+    expect(steps({ ...asking('alpha', 'wants to run ls', 2), isWorkflow: true })).toMatchObject([{ go: 'chat' }])
+    // One that ended is off Claude Code's own list, and cannot be shown any more.
+    expect(steps(finished('alpha', 1, { answer: 'Totals are wrong' }))).toMatchObject([{ hasMore: true, go: 'chat' }])
+    // Nothing to do about a healthy one.
+    expect(build([finished('alpha', 1)]).settled[0]?.steps[0]?.go).toBeUndefined()
+  })
+
+  test('the message for the main chat names the agent and says what is wrong', () => {
+    const open = finding(['alpha'], 'early move counts as valid', { isOpen: true, detail: 'Ask again after the move.' })
+    const done = finished('alpha', 1)
+    const failed = finished('alpha', 1, { state: 'failed', answer: '' })
+
+    expect(chatDraft(done, given([done], [open]))).toBe(
+      'The agent "alpha" left this open: early move counts as valid. Ask again after the move. Can you take care of it?',
+    )
+    expect(chatDraft(failed, given([failed], [], { problems: [problem('failed', ['alpha'], 'ended with an error')] }))).toBe(
+      'The agent "alpha" ended early: failed, ended with an error. Can you look into it?',
+    )
   })
 
   test('an ask says its whole question, then what the agent is doing', () => {

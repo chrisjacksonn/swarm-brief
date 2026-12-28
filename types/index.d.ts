@@ -257,6 +257,8 @@ export type Finding = {
   /** The finished agents this finding is about. */
   agentIds: string[]
   text: string
+  /** What there is to know beyond `text`, in a sentence or two. Absent in one an earlier version kept. */
+  detail?: string
   /** True when it reports a problem that is not dealt with yet. Absent in one an earlier version kept. */
   isOpen?: boolean
   /** True when this work dealt with what was reported earlier on the same part. */
@@ -294,6 +296,11 @@ export type Step = {
   text: string
   /** True when opening it says more than `text`. */
   hasMore: boolean
+  /**
+   * For an agent the person may want to act on: whether they can go and talk to
+   * it, or only take it up in the main chat (a workflow's agent, or one that is gone).
+   */
+  go?: 'agent' | 'chat'
 }
 
 /** One part of the project: the agents that work on the same thing, as one row. */
@@ -311,6 +318,8 @@ export type Part = {
   isNew: boolean
   /** Its agents, in the order they started. */
   steps: Step[]
+  /** The one of them that `text` is about, where the part needs a look. */
+  lead?: string
 }
 
 /** What the row above the prompt tells of, until it is over, opened or dismissed. */

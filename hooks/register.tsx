@@ -3,8 +3,8 @@ import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 
 import type { Agent, Alert, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
 
-import { agentNames, finishedAt, isEnded, nameAgents, openAsks, outcome } from './agents'
-import { KIND_WORDS, briefText, buildBrief, findingFor, partNotes, stepDetail, swarmMark } from './brief'
+import { agentNames, canVisit, finishedAt, isEnded, nameAgents, openAsks, outcome } from './agents'
+import { KIND_WORDS, briefText, buildBrief, chatDraft, findingFor, partNotes, stepDetail, swarmMark } from './brief'
 import type { BriefInput } from './brief'
 import { findProblems } from './checks'
 import {
@@ -872,6 +872,43 @@ async function goTo($: EngineInterface, alert: Alert): Promise<void> {
   }
 }
 
+/**
+ * A click under an opened row: puts the agent on screen, where the person can
+ * talk to it. One that cannot be shown (a workflow's, or one that ended) is
+ * taken up in the main chat: what is wrong is put in the prompt, after what
+ * stands there, for the person to change and send. Nothing is sent for them.
+ */
+async function goOrAsk($: EngineInterface, agentId: string): Promise<void> {
+  try {
+    const agent = tracker.agents.get(agentId)
+
+    if (demoInput(nowMs()) !== null || agent === undefined) {
+      $.ui.toast(agent === undefined ? 'This agent is made up, or long gone' : 'The demo is still playing')
+
+      return
+    }
+
+    // First of all: it only works while the click is being answered.
+    if (canVisit(agent) && (await $.ui.view({ agentId })).deny === undefined) {
+      return
+    }
+
+    const agents = allAgents()
+    const now = nowMs()
+    const text = chatDraft(agent, briefInput(agents, findProblems(agents, LIMITS, now), now))
+
+    // Where another agent is on screen, the prompt would go to that one.
+    await $.ui.view({})
+
+    const { text: before } = await $.prompt.read()
+    const { isFilled } = await $.prompt.fill({ text: before.trim() === '' ? text : `\n${text}`, mode: before.trim() === '' ? 'replace' : 'append' })
+
+    $.ui.toast(isFilled ? 'Added to your prompt. Change it if you like, then press Enter' : 'The prompt is busy, try again in a moment')
+  } catch (error) {
+    report($, 'going to an agent', error)
+  }
+}
+
 async function dismiss($: EngineInterface, alert: Alert): Promise<void> {
   await saveAlerts($, alerts.filter(one => one.key !== alert.key))
 }
@@ -1618,6 +1655,7 @@ export const register: Register = on => {
       open: await read($, openAtom),
       onToggle: key => toggleLine($, key),
       detail: detailOf,
+      onGo: agentId => goOrAsk($, agentId),
     }),
   ).catch(($, e) => {
     const { Text } = $.ui.resolve(e)

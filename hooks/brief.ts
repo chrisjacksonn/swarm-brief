@@ -2,7 +2,7 @@
 
 import type { Agent, Brief, Finding, Limits, Mark, Memo, Part, Problem, ProblemKind, Step } from '../types'
 
-import { finishedAt, isStoppedOnPurpose, nameAgents, openAsks, outcome } from './agents'
+import { canVisit, finishedAt, isStoppedOnPurpose, nameAgents, openAsks, outcome } from './agents'
 import { placeAgents } from './parts'
 import type { Place } from './parts'
 import {
@@ -12,6 +12,7 @@ import {
   clip,
   firstLine,
   headline,
+  inBrief,
   inShort,
   kilo,
   plural,
@@ -37,8 +38,10 @@ export type BriefInput = {
   isRejoined?: boolean
 }
 
-// The most an opened agent says.
+// The most of a question that is shown: it is read before it is answered, so it is kept whole.
 const MAX_FULL = 4000
+// The most an opened agent says of itself. Little enough to take in at a glance, and never cut in its middle.
+const MAX_SAID = 240
 // How far into an answer its first line is looked for.
 const HEAD = 600
 // This many settled parts or fewer have a line each in the brief as plain text.
@@ -301,6 +304,8 @@ type Said = {
   verdict: (agent: Agent) => Finding | null
   /** The words of that, when they say something. */
   finding: (agent: Agent) => string | null
+  /** What there is to know beyond that. '' when the model said no more, null when it was not asked. */
+  detail: (agent: Agent) => string | null
   /** The first line of its own answer. */
   head: (agent: Agent) => string
 }
@@ -330,7 +335,9 @@ function readAnswers(memo: Memo): Said {
     return text === '' || (UNCLEAR.test(text) && head(agent) !== '') ? null : text
   })
 
-  return { verdict, finding, head }
+  const detail = (agent: Agent) => verdict(agent)?.detail ?? null
+
+  return { verdict, finding, detail, head }
 }
 
 /** The same function, which works each agent's answer out only the first time. */
@@ -536,6 +543,7 @@ function drawn(swarm: Swarm, part: Judged, say: (cut: Cut) => string, mark: Mark
     ...(full === text ? {} : { full }),
     isNew: part.agents.some(agent => finishedSince(agent, memo.since)),
     steps,
+    ...(part.troubles[0] === undefined ? {} : { lead: part.troubles[0].agent.id }),
   }
 }
 
@@ -631,7 +639,7 @@ function stepOf(swarm: Swarm, part: Judged, agent: Agent): Step {
       : how === undefined
         ? doingWords(agent, input.now, MAX_FULL).length > said.length
         : // A heading or a full stop more is not worth a click.
-          answered > said.length + 4)
+          answered > said.length + 4 || (swarm.said.detail(agent) ?? '') !== '')
 
   const reported = part.troubles.some(one => one.agent === agent && one.rank === 3)
   const mark: Mark =
@@ -649,7 +657,12 @@ function stepOf(swarm: Swarm, part: Judged, agent: Agent): Step {
               ? 'needs'
               : 'done'
 
-  return { id: agent.id, mark, who, text: hasMore ? withMore(text) : text, hasMore }
+  if (mark !== 'needs' && mark !== 'wrong') {
+    return { id: agent.id, mark, who, text: hasMore ? withMore(text) : text, hasMore }
+  }
+
+  // Something to act on always opens: the way to the agent stands in there.
+  return { id: agent.id, mark, who, text: withMore(text), hasMore: true, go: canVisit(agent) ? 'agent' : 'chat' }
 }
 
 /**
@@ -661,7 +674,9 @@ export function stepDetail(agent: Agent, input: BriefInput): string {
   const how = outcome(agent)
   const wrong = (troublesOf(input, known(input.agents).names).get(agent.id) ?? []).map(trouble => trouble.full)
   const finding = how === 'done' ? findingFor(agent, input.memo) : null
-  const said = how === undefined ? '' : allLines(withoutIds(agent.answer ?? ''), MAX_FULL)
+  // The model's own words on it, else the start of what the agent answered.
+  const told = how === 'done' ? readAnswers(input.memo).detail(agent) : null
+  const said = how === undefined ? '' : (told ?? inBrief(agent.answer ?? '', MAX_SAID))
   // How an agent failed is often its last words: then they are not said twice.
   const [lead = '', ...rest] = said.split('\n')
   const answer = lead !== '' && wrong.some(text => text.includes(lead.replace(/[.\u2026]+$/, ''))) ? rest.join('\n') : said
@@ -671,12 +686,33 @@ export function stepDetail(agent: Agent, input: BriefInput): string {
   return clip(
     [
       ...wrong,
-      ...(how === undefined ? [doingWords(agent, input.now, MAX_FULL)] : []),
+      ...(how === undefined ? [doingWords(agent, input.now, MAX_SAID)] : []),
       ...(finding === null || isRepeat ? [] : [finding]),
       ...(answer === '' ? [] : [answer]),
     ].join('\n'),
     MAX_FULL,
   )
+}
+
+/**
+ * What the person may want to say about an agent in the main chat, for them to
+ * change and send: Claude there is told which agent it was and what is wrong.
+ */
+export function chatDraft(agent: Agent, input: BriefInput): string {
+  const who = `The agent "${clean(agent.name ?? agent.description, 80)}"`
+  const said = stepDetail(agent, input)
+    .split('\n')
+    .map(line => (/[.!?\u2026]$/.test(line) ? line : `${line}.`))
+    .join(' ')
+  const isOpen = readAnswers(input.memo).verdict(agent)?.isOpen === true
+
+  if (outcome(agent) === undefined) {
+    return `${who} needs a look: ${said} Can you check on it?`
+  }
+
+  return outcome(agent) === 'done' && isOpen
+    ? `${who} left this open: ${said} Can you take care of it?`
+    : `${who} ended early: ${said} Can you look into it?`
 }
 
 /** What an agent at work is doing: `searching "aurora failover time"`. */

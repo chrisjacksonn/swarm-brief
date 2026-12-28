@@ -878,7 +878,7 @@ describe('buildRequest', () => {
     expect(rules()).toContain('swarm of coding subagents')
     expect(rules()).toContain('narrow side pane')
     expect(rules()).toContain(
-      '{"findings": [{"text": string, "open": boolean, "fixes": boolean, "agents": [string]}], "summary": string}',
+      '{"findings": [{"text": string, "detail": string, "open": boolean, "fixes": boolean, "agents": [string]}], "summary": string}',
     )
     expect(rules()).toContain('a headline of 5 to 8 words')
     expect(rules()).toContain('ONE entry')
@@ -986,11 +986,12 @@ describe('REPLY_SCHEMA', () => {
             type: 'object',
             properties: {
               text: { type: 'string' },
+              detail: { type: 'string' },
               open: { type: 'boolean' },
               fixes: { type: 'boolean' },
               agents: { type: 'array', items: { type: 'string' } },
             },
-            required: ['text', 'open', 'fixes', 'agents'],
+            required: ['text', 'detail', 'open', 'fixes', 'agents'],
             additionalProperties: false,
           },
         },
@@ -1012,12 +1013,12 @@ describe('REPLY_SCHEMA', () => {
   })
 
   test('a reply in the shape it asks for is read', () => {
-    const finding = '{"text":"found the bug in auth.ts","open":true,"fixes":false,"agents":["scout"]}'
+    const finding = '{"text":"found the bug in auth.ts","detail":"The token is never checked.","open":true,"fixes":false,"agents":["scout"]}'
     const text = `{"findings":[${finding}],"summary":"Nearly there."}`
 
     expect(parseReply(text, new Map([['scout', 'id-scout']]))).toEqual({
       summary: 'Nearly there.',
-      findings: [{ agentIds: ['id-scout'], text: 'found the bug in auth.ts', isOpen: true, isFix: false }],
+      findings: [{ agentIds: ['id-scout'], text: 'found the bug in auth.ts', detail: 'The token is never checked.', isOpen: true, isFix: false }],
     })
   })
 })
@@ -1033,11 +1034,11 @@ const IDS = new Map([
 ])
 
 const GOOD =
-  '{"findings":[{"text":"found the bug in auth.ts","open":true,"fixes":false,"agents":["scout"]}],"summary":"Nearly there."}'
+  '{"findings":[{"text":"found the bug in auth.ts","detail":"The token is never checked.","open":true,"fixes":false,"agents":["scout"]}],"summary":"Nearly there."}'
 
 const GOOD_READ = {
   summary: 'Nearly there.',
-  findings: [{ agentIds: ['id-scout'], text: 'found the bug in auth.ts', isOpen: true, isFix: false }],
+  findings: [{ agentIds: ['id-scout'], text: 'found the bug in auth.ts', detail: 'The token is never checked.', isOpen: true, isFix: false }],
 }
 
 function reply(summary: unknown, findings?: unknown): string {
@@ -1111,7 +1112,7 @@ describe('parseReply', () => {
 
     expect(parseReply(`Sure.\n${tricky}\nDone.`, IDS)).toEqual({
       summary,
-      findings: [{ agentIds: ['id-scout'], text, isOpen: false, isFix: true }],
+      findings: [{ agentIds: ['id-scout'], text, detail: '', isOpen: false, isFix: true }],
     })
   })
 
@@ -1221,7 +1222,7 @@ describe('parseReply', () => {
 
     expect(parseReply(text, IDS)).toEqual({
       summary: 'Nearly there, all good',
-      findings: [{ agentIds: ['id-scout'], text: 'line one line two end', isOpen: false, isFix: false }],
+      findings: [{ agentIds: ['id-scout'], text: 'line one line two end', detail: '', isOpen: false, isFix: false }],
     })
   })
 

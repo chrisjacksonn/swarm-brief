@@ -11,6 +11,7 @@ import {
   clip,
   firstLine,
   hash,
+  inBrief,
   inShort,
   inWords,
   kilo,
@@ -355,5 +356,25 @@ describe('inShort', () => {
 
     expect(short).toMatch(/^cat folder\/folder/)
     expect(Array.from(short).length).toBe(60)
+  })
+})
+
+describe('inBrief', () => {
+  test('a short answer is kept whole', () => {
+    expect(inBrief('All quotes match.\n\n- One.\n- Two.', 260)).toBe('All quotes match.\n- One.\n- Two.')
+    expect(inBrief('', 260)).toBe('')
+  })
+
+  test('a long one ends where a sentence does', () => {
+    const said = inBrief(`The refund page charges tax twice. The export drops the last row. ${'word '.repeat(200)}`, 100)
+
+    expect(said).toBe('The refund page charges tax twice. The export drops the last row.')
+  })
+
+  test('one without an end in reach is cut at a word', () => {
+    const said = inBrief('word '.repeat(200), 60)
+
+    expect(said.length <= 60).toBe(true)
+    expect(said).toMatch(/word\u2026$/)
   })
 })

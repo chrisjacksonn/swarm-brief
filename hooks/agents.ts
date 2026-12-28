@@ -38,6 +38,14 @@ export function outcome(agent: Agent): 'done' | 'failed' | 'stopped' | undefined
 }
 
 /**
+ * True while the person can be put in front of it and talk to it. Claude Code
+ * takes an agent that ended off its list, and never shows a workflow's.
+ */
+export function canVisit(agent: Agent): boolean {
+  return agent.isListed && !agent.isWorkflow && !isEnded(agent)
+}
+
+/**
  * True when somebody stopped the agent: the person, or Claude for them. False
  * for one that only fell silent and was given up on.
  */

@@ -92,6 +92,10 @@ export function world(on: On, options: Options = {}) {
     /** Every switch of the main view, and what is refused. */
     views: [] as (string | undefined)[],
     unviewable: [] as string[],
+    /** What stands in the prompt box, and whether it takes any text now. */
+    draft: '',
+    isPromptBusy: false,
+    submitted: [] as string[],
     logs: [] as string[],
     prompts: [] as { at: number; prompt: string }[],
     /** How many pieces a model's answer to an agent comes in. */
@@ -171,6 +175,19 @@ export function world(on: On, options: Options = {}) {
     w.views.push(e.agentId)
 
     return { value: {} }
+  })
+  on('prompt.read', () => ({ value: { text: w.draft, cursor: w.draft.length } }))
+  on('prompt.fill', (_, e) => {
+    if (!w.isPromptBusy) {
+      w.draft = e.mode === 'append' ? w.draft + e.text : e.text
+    }
+
+    return { isFilled: !w.isPromptBusy, text: w.draft, cursor: w.draft.length }
+  })
+  on('prompt.submit', (_, e) => {
+    w.submitted.push(e.text)
+
+    return { text: e.text }
   })
   on('ui.log', (_, e) => {
     w.logs.push(e.text)

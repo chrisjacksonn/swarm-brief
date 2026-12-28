@@ -252,6 +252,28 @@ export function headline(answer: string, max: number): string {
   return line
 }
 
+/**
+ * The start of an answer in whole sentences, at most `max` characters of them,
+ * so that nothing is left to open: no ids, no labels, no list cut in its
+ * middle. May hold line breaks.
+ */
+export function inBrief(answer: string, max: number): string {
+  const text = allLines(withoutIds(answer), max * 4)
+  const lead = headline(text, 80).replace(/\u2026$/, '')
+  const from = lead === '' ? -1 : text.indexOf(lead)
+  const said = from === -1 ? text : text.slice(from)
+
+  if (said.length <= max && !said.endsWith('\u2026')) {
+    return said
+  }
+
+  const room = said.slice(0, max + 1)
+  const ends = [...room.matchAll(/[.!?](?=\s)|(?=\n|; )/g)].map(end => end.index + end[0].length)
+  const last = ends[ends.length - 1] ?? 0
+
+  return last < 30 ? clip(said, max) : said.slice(0, last)
+}
+
 /** `stopped early after 12m`, `looping, made the same call 4 times`. */
 export function problemWords(what: string, evidence: string): string {
   return evidence === '' ? what : `${what}${/^(?:after|before) /.test(evidence) ? '' : ','} ${evidence}`

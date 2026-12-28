@@ -6,12 +6,13 @@
 import type { Agent, Finding, Limits, Problem, Tokens } from '../types'
 
 import { finishedAt, isStoppedOnPurpose, openAsks, outcome } from './agents'
-import { bothEnds, clean, hash } from './text'
+import { bothEnds, clean, hash, inBrief } from './text'
 
 // The model counts characters loosely, so it is asked for a little less than is kept.
 const SUMMARY_ASKED = 110
 const SUMMARY_KEPT = 200
 const FINDING_KEPT = 140
+const DETAIL_KEPT = 240
 // The final brief of a big swarm covers this many finished agents in one call.
 const FINDINGS_KEPT = 60
 // A reply holds its object at the first `{` or soon after. The cap keeps a
@@ -342,7 +343,7 @@ agents, numbers, file names or outcomes: the reader acts on this brief without o
 
 YOUR REPLY
 Reply with one JSON object and nothing else, with no code fence and no words around it:
-{"findings": [{"text": string, "open": boolean, "fixes": boolean, "agents": [string]}], "summary": string}
+{"findings": [{"text": string, "detail": string, "open": boolean, "fixes": boolean, "agents": [string]}], "summary": string}
 
 "findings" says what each finished agent in "changed_agents" found or produced. Finished means that its
 "status" is "done", "failed", "stopped early" or "stopped on purpose". Go through "changed_agents" in
@@ -351,8 +352,12 @@ or its "latest_message" when that is empty, and never from "parts": what is open
 someone else. Read a result to its end: what is still open often stands last. Write nothing here about agents that are working or waiting. When none has finished,
 "findings" is an empty list.
 - "text" is a headline of 5 to 8 words. It states the result itself, with the number or the name that
-  matters most, not the fact that the agent finished. The reader can open it to see the full result, so
-  leave the details out. Write it like a note: lower case except for names, no period at the end.
+  matters most, not the fact that the agent finished. Leave the details for "detail". Write it like a
+  note: lower case except for names, no period at the end.
+- "detail" is what the reader gets when they open it, and all they get: one or two full sentences, at most
+  30 words together. For an open problem say what goes wrong and when, then what has to be done about it
+  if the data says so. Otherwise say what was done or found. Do not repeat "text". Use plain English that
+  makes sense without the code: no code, line numbers or commit ids. "" when the data says no more.
 - The row already shows the part and the step, so leave both out of "text": for the part "cache", write
   "loses rows on a restart", not "cache loses rows on a restart".
 - When the data does not say what an agent found, its "text" is "unclear".
@@ -444,11 +449,12 @@ export const REPLY_SCHEMA: Record<string, unknown> = {
         type: 'object',
         properties: {
           text: { type: 'string' },
+          detail: { type: 'string' },
           open: { type: 'boolean' },
           fixes: { type: 'boolean' },
           agents: { type: 'array', items: { type: 'string' } },
         },
-        required: ['text', 'open', 'fixes', 'agents'],
+        required: ['text', 'detail', 'open', 'fixes', 'agents'],
         additionalProperties: false,
       },
     },
@@ -580,7 +586,13 @@ function readFindings(value: unknown, ids: ReadonlyMap<string, string>): Finding
       covered.add(id)
     }
 
-    findings.push({ agentIds, text, isOpen: isOpen(entry.open, text), isFix: entry.fixes === true })
+    findings.push({
+      agentIds,
+      text,
+      detail: inBrief(clean(entry.detail, DETAIL_KEPT * 2), DETAIL_KEPT),
+      isOpen: isOpen(entry.open, text),
+      isFix: entry.fixes === true,
+    })
   }
 
   return findings
