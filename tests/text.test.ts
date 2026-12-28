@@ -258,6 +258,8 @@ describe('headline', () => {
       'landed: true; fixed: Downtime and stuck versus slow are told apart; tests: 12': 'Downtime and stuck versus slow are told apart',
       'landed: true; works: crosscheck/check.py was run on both sets': 'crosscheck/check.py was run on both sets',
       'branch: worktree-wf_77984d34-ded-7; landed: true; count: 3': 'landed: true; count: 3',
+      // One that is long enough to hide the field after it.
+      [`findings: what: ${'Step 5 wipes out what it saved '.repeat(3).trim()}; where: guide.md`]: 'Step 5 wipes out what it saved '.repeat(3).trim(),
     }
 
     for (const [answer, said] of Object.entries(cases)) {
@@ -369,6 +371,31 @@ describe('inBrief', () => {
     const said = inBrief(`The refund page charges tax twice. The export drops the last row. ${'word '.repeat(200)}`, 100)
 
     expect(said).toBe('The refund page charges tax twice. The export drops the last row.')
+  })
+
+  test('data starts without its labels and ends before the next field, however long the first one is', () => {
+    const what = `Step 5 can wipe out what it just saved. ${'It runs twice and keeps the last copy only. '.repeat(3)}`.trim()
+    const long = `Method: the old writer and main in one test. ${'Both had the same outages. '.repeat(60)}`.trim()
+
+    expect(inBrief(inWords({ findings: [{ what, where: 'guide.md:165, if s := p.state(ctx); s != nil {' }] }, 8000), 240)).toBe(what)
+    expect(inBrief(inWords({ landed: true, root_cause: 'The total is read too early.', filePath: 'cart.ts:4' }, 8000), 240)).toBe(
+      'The total is read too early.',
+    )
+    expect(inBrief(inWords({ tried: [long], median: 'Four seconds against three.' }, 8000), 240)).toMatch(/^Method: the old writer .*outages\.$/)
+    // The other fields were empty, or the first text stands without a label.
+    expect(inBrief(inWords({ findings: [], tried: ['The old writer keeps up.'], open: [] }, 8000), 240)).toBe('The old writer keeps up.')
+    expect(inBrief(inWords({ file: 'facts/drivers.md', wrong: [{ claim: 'The client retries twice.' }] }, 8000), 240)).toBe(
+      'The client retries twice.',
+    )
+    expect(inBrief(inWords({ answer: 'All four are fine.', confidence: 'high' }, 8000), 240)).toBe('All four are fine.')
+    // Nothing in it reads like a sentence: then the labels are all that explains it.
+    expect(inBrief('landed: true; count: 3', 240)).toBe('landed: true; count: 3')
+  })
+
+  test('a sentence with a colon in it is left as it was', () => {
+    for (const prose of ['note: see the log for what failed', 'Fixed: the total stops at zero; a test covers it', 'done: all of it\nnext: docs; then: tests']) {
+      expect(inBrief(prose, 240)).toBe(prose)
+    }
   })
 
   test('one without an end in reach is cut at a word', () => {

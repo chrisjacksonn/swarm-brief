@@ -220,9 +220,20 @@ const ID = /^(?:worktree|agent|wf|task|toolu|run)[-_][\w-]*\d[\w-]*$/i
 // The same as one of the parts of data put in words.
 const ID_PART = /(^|; )(?:[a-z][\w ]{0,39}: )?(?:worktree|agent|wf|toolu)[-_][\w-]*\d[\w-]*(?=; |$)/gim
 // What stands before a value in data put in words: `problems: title: `.
-const LABELS = /^(?:[a-z][a-z0-9 ]{0,39}: )+/
-// Data put in words: `landed: true; fixed: ...`.
-const IS_DATA = /^[a-z][a-z0-9 ]{0,39}: .*?; [a-z][a-z0-9 ]{0,39}: /
+const LABELS = /^(?:[a-z][A-Za-z0-9 ]{0,39}: )+/
+// Data put in words, by what a person hardly writes: `findings: what: ...`,
+// `tried: The old one`, `landed: true; fixed: ...`, and where the first text has
+// no label, `cart.ts; wrong: claim: ...` or `It works.; where: ...`.
+const IS_DATA = new RegExp(
+  ['^@(?:@|[A-Z]|.*?; @)', '; @@', '[.!?]; @'].join('|').replace(/@/g, '[a-z][A-Za-z0-9 ]{0,39}: '),
+)
+// Where one field of it ends and the next begins.
+const NEXT_FIELD = /; (?=[a-z][A-Za-z0-9 ]{0,39}: )/
+
+/** True for data put in words (see inWords), which is always one line. */
+function isData(text: string): boolean {
+  return !text.trim().includes('\n') && IS_DATA.test(text.trim())
+}
 
 /** Text of an agent without the ids among its data. */
 export function withoutIds(text: string): string {
@@ -237,7 +248,8 @@ export function headline(answer: string, max: number): string {
   const text = withoutIds(answer)
   const line = firstLine(text, max)
 
-  if (text === answer && !IS_DATA.test(line)) {
+  // Asked of the whole text: a long first field hides from a line that is cut.
+  if (text === answer && !isData(text)) {
     return line
   }
 
@@ -254,14 +266,15 @@ export function headline(answer: string, max: number): string {
 
 /**
  * The start of an answer in whole sentences, at most `max` characters of them,
- * so that nothing is left to open: no ids, no labels, no list cut in its
- * middle. May hold line breaks.
+ * so that nothing is left to open: no ids and no list cut in its middle. Of
+ * data put in words it is the first field that reads like a sentence, without
+ * its label and without the fields after it. May hold line breaks.
  */
 export function inBrief(answer: string, max: number): string {
-  const text = allLines(withoutIds(answer), max * 4)
-  const lead = headline(text, 80).replace(/\u2026$/, '')
-  const from = lead === '' ? -1 : text.indexOf(lead)
-  const said = from === -1 ? text : text.slice(from)
+  const whole = withoutIds(answer)
+  // Asked of the whole text here too: a long first field may fill all that is read.
+  const fields = isData(whole) ? whole.trim().split(NEXT_FIELD).map(field => field.replace(LABELS, '')) : []
+  const said = allLines(fields.find(field => field.split(' ').length > 2) ?? whole, max * 4)
 
   if (said.length <= max && !said.endsWith('\u2026')) {
     return said
