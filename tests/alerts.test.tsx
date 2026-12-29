@@ -114,6 +114,18 @@ describe('the row above the prompt', () => {
     expect(await band($)).toEqual([])
   })
 
+  test('the popup of a question says that it is answered below', async ($, on) => {
+    const w = world(on)
+
+    w.hasNoChannel = true
+    await start($)
+    await spawn($, w, 'scan')
+    await ask($, w, 'scan', 'git push', 'call-1')
+    await w.clock.advance(15 * SECOND)
+
+    expect(w.toasts).toEqual(['scan needs you: wants to run git push. Answer below.'])
+  })
+
   test('a dismissed one does not come back', async ($, on) => {
     const w = world(on)
 

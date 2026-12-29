@@ -237,6 +237,30 @@ export function describeAsk(
   return said === '' ? `wants to use ${toolName(tool)}` : said
 }
 
+// A shell command up to this long says best itself what it does.
+const PLAIN_COMMAND = 40
+// A description that opens with what is to be done: `Copy the test files`, not `Running tests`.
+const TO_DO = /^[A-Za-z][a-z]+(?<!ing)(?= )/
+
+/**
+ * The same at a glance, for the popup and a closed row: a long shell command
+ * by the description the agent wrote beside it, else by its first step that
+ * does something. The command itself is what an opened row shows.
+ */
+export function askAtAGlance(tool: string, input: Record<string, unknown>, cwd: string | undefined): string {
+  const command = tool === 'Bash' && isRecord(input) ? clean(input.command, MAX_FULL) : ''
+
+  if (Array.from(command).length <= PLAIN_COMMAND) {
+    return describeAsk(tool, input, cwd)
+  }
+
+  const said = clean(input.description, 90).replace(/\.$/, '')
+
+  return TO_DO.test(said)
+    ? `wants to ${said.charAt(0).toLowerCase()}${said.slice(1)}`
+    : `wants to run ${clean(aboutCommand({ command: input.command }), 90)}`
+}
+
 /**
  * The tool and what it was asked to do in one spelling, so that equal means
  * "the same call". A long one is cut to its start plus a hash of the whole:
@@ -1150,7 +1174,7 @@ function isFarewell(note: CallNote): boolean {
 /** Opens the ask of a call, once: asked again, it is still the same ask. */
 function openAsk(agent: Agent, note: CallNote, now: number): void {
   if (!agent.asks.some(ask => ask.id === note.id)) {
-    const what = describeAsk(note.tool, note.input, agent.cwd)
+    const what = askAtAGlance(note.tool, note.input, agent.cwd)
     const full = describeAsk(note.tool, note.input, agent.cwd, MAX_ASK)
 
     agent.asks.push({ id: note.id, what, ...(full !== what && { full }), since: now })

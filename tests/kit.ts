@@ -86,6 +86,8 @@ export function world(on: On, options: Options = {}) {
     isNarrow: false,
     opened: [] as string[],
     closed: [] as string[],
+    /** True where the person has no channel for native notifications. */
+    hasNoChannel: false,
     notified: [] as { at: number; text: string }[],
     toasts: [] as string[],
     toastMs: [] as (number | undefined)[],
@@ -157,6 +159,10 @@ export function world(on: On, options: Options = {}) {
         : [{ id: 'swarm-brief', title: 'Swarm brief', isShown: w.pane === 'drawn', isFocused: false, isPlaced: w.pane === 'drawn' }],
   }))
   on('ui.notify', (_, e) => {
+    if (w.hasNoChannel) {
+      return { value: { isSent: false as const, reason: 'no-channel' as const } }
+    }
+
     w.notified.push({ at: w.now(), text: e.text })
 
     return { value: { isSent: true as const, channel: 'iterm2' as const } }

@@ -23,7 +23,7 @@ import { drawAlerts, keepAlerts } from './alerts'
 import { drawPane, partKey, stepKey, toggled } from './pane'
 import { placeAgents } from './parts'
 import { pastKey, pastOf, rejoin, restorePast } from './past'
-import { clean, hash, problemWords } from './text'
+import { clean, hash, inShort, problemWords } from './text'
 import {
   activeCount,
   createTracker,
@@ -826,8 +826,10 @@ async function notify($: EngineInterface, agents: Agent[], problems: Problem[], 
   if (fresh.length > 0) {
     const more = fresh.length > 3 ? ` (+${fresh.length - 3} more)` : ''
 
+    const text = clean(`${fresh.slice(0, 3).map(notice => `${notice.who} ${inShort(notice.text)}`).join(' | ')}${more}`, 400)
+
     // Not awaited: the person's own notification hooks run first and may be slow.
-    void announce($, clean(`${fresh.slice(0, 3).map(notice => `${notice.who} ${notice.text}`).join(' | ')}${more}`, 400))
+    void announce($, text, fresh.some(notice => notice.isAsk) ? 'Answer below.' : 'Click its row above your prompt.')
   }
 }
 
@@ -921,8 +923,13 @@ async function backToMain($: EngineInterface): Promise<void> {
   }
 }
 
-/** A native notification where the person has a channel for one, else a toast inside Claude Code. */
-async function announce($: EngineInterface, text: string): Promise<void> {
+/**
+ * A native notification where the person has a channel for one, else a popup
+ * inside Claude Code. A click there only closes it, and Claude Code opens no
+ * agent for a popup of a mod's own either, so it ends in `where` to go: the
+ * question itself, or while none is open the row above the prompt.
+ */
+async function announce($: EngineInterface, text: string, where: string): Promise<void> {
   let isShown = false
 
   try {
@@ -936,7 +943,7 @@ async function announce($: EngineInterface, text: string): Promise<void> {
 
   try {
     if (!isShown) {
-      $.ui.toast(text, { timeoutMs: LIMITS.popupSeconds * 1000 })
+      $.ui.toast(`${text}${/[.!?\u2026"]$/.test(text) ? '' : '.'} ${where}`, { timeoutMs: LIMITS.popupSeconds * 1000 })
     }
   } catch {
     // Nothing more to try.

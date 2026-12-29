@@ -829,7 +829,8 @@ describe('problem checks, live', () => {
     await w.clock.advance(5 * SECOND)
 
     expect(w.toasts).toHaveLength(1)
-    expect(w.toasts[0]).toMatch(/bundle-audit: failed, Cannot find module/)
+    // A click on a popup leads nowhere, so it says what does.
+    expect(w.toasts[0]).toMatch(/^bundle-audit: failed, Cannot find module.* Click its row above your prompt\.$/)
     // Long enough to read: the engine's own four seconds are not.
     expect(w.toastMs).toEqual([15_000])
 
@@ -935,7 +936,8 @@ describe('needs you', () => {
     expect(pane).toMatch(/NEEDS A LOOK/)
     expect(pane).toMatch(/auth-refactor:?\swants to run git push origin feat\/auth/)
     expect(w.notified).toHaveLength(1)
-    expect(w.notified[0]).toMatch(/auth-refactor needs you/)
+    // Outside Claude Code there is no below to point at.
+    expect(w.notified[0]).toBe('auth-refactor needs you: wants to run git push origin feat/auth')
 
     await $.tool.run({
       tool: 'Bash',

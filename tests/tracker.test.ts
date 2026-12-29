@@ -6,6 +6,7 @@ import {
   activeCount,
   type CallAnswer,
   createTracker,
+  askAtAGlance,
   describeAsk,
   describeCall,
   noteAlive,
@@ -1959,6 +1960,35 @@ describe('describeCall', () => {
 
     expect(line).toBe('edit src/ evil .ts')
     expect(line).not.toMatch(/[\u0000-\u001f\u007f]/)
+  })
+})
+
+describe('askAtAGlance', () => {
+  const COPY = 'P=/private/tmp/claude-501/s/751646899292/scratchpad/ceph\ncp -R /Users/me/ceph/tests "$P"'
+  const ask = (input: Record<string, unknown>) => askAtAGlance('Bash', input, '/repo')
+
+  test('a long command is told by what the agent wrote beside it', () => {
+    expect(ask({ command: COPY, description: 'Copy the Ceph test files.' })).toBe('wants to copy the Ceph test files')
+    // Not a thing to do, or nothing at all: then its first step that does something, without the long paths.
+    expect(ask({ command: COPY, description: 'Running the tests' })).toBe('wants to run cp -R tests "$P"')
+    expect(ask({ command: COPY })).toBe('wants to run cp -R tests "$P"')
+  })
+
+  test('a short one is told as it is, and any other tool as before', () => {
+    expect(ask({ command: 'git push origin main', description: 'Share the work' })).toBe('wants to run git push origin main')
+    expect(askAtAGlance('Edit', { file_path: '/repo/src/a.ts', description: 'Fix it' }, '/repo')).toBe('wants to edit src/a.ts')
+    expect(ask({ command: 42, description: 'Copy it' })).toBe('wants to use Bash')
+  })
+
+  test('the command itself is kept beside it, for the opened row', () => {
+    const t = spawned()
+
+    noteAsk(t, 'a1', call('c1', 'Bash', { command: COPY, description: 'Copy the Ceph test files' }), T0)
+
+    expect(agentOf(t).asks[0]).toMatchObject({
+      what: 'wants to copy the Ceph test files',
+      full: `wants to run ${COPY.replace('\n', ' ')}`,
+    })
   })
 })
 
