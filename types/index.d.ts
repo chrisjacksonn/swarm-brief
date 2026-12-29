@@ -100,8 +100,10 @@ export type Ask = {
   what: string
   /** The same with nothing left out, where `what` had to be cut. */
   full?: string
-  /** When the ask opened. */
+  /** When the ask opened, or when auto mode's own check of it ended. */
   since: number
+  /** True while auto mode checks the call by itself: nobody is asked yet. */
+  isBeingChecked?: boolean
   /** True for one kept across a reload, whose own end may have been missed. */
   isRestored?: boolean
 }

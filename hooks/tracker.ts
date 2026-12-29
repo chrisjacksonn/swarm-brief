@@ -565,6 +565,31 @@ export function noteAsk(t: Tracker, agentId: string, note: CallNote, now: number
 }
 
 /**
+ * Auto mode started or ended its own check of a call. While it checks, nobody
+ * is asked. Once it is done the wait starts over, whatever it decided: a call
+ * it settled runs or ends at once, which closes the ask, and one that is still
+ * open after that is with the person.
+ */
+export function noteAutoCheck(t: Tracker, agentId: string, callId: string, isChecking: boolean, now: number): void {
+  const agent = t.agents.get(agentId)
+  const ask = agent?.asks.find(one => one.id === callId)
+
+  if (agent === undefined || ask === undefined) {
+    return
+  }
+
+  if (isChecking) {
+    ask.isBeingChecked = true
+
+    return
+  }
+
+  delete ask.isBeingChecked
+  ask.since = now
+  agent.asks.sort((a, b) => a.since - b.since)
+}
+
+/**
  * A known agent was heard doing something that is tracked no further. `note`
  * is the call, for a tool whose start is not heard in any other way.
  */

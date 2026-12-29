@@ -641,7 +641,22 @@ describe('what an opened row says', () => {
       doing: { what: 'pushing the branch', at: NOW },
     })
 
-    expect(detail(agent)).toBe('wants to run git push origin main (1m)\npushing the branch')
+    // The command on a line of its own, which the pane keeps to two rows.
+    expect(detail(agent)).toBe('wants to run git\u2026 (1m)\n$ git push origin main\npushing the branch')
+  })
+
+  test('an opened question is there in full, and what is asked for is said once', () => {
+    const since = NOW - MINUTE
+    const question = named('alpha', { asks: [{ id: 'call', what: 'asks "Drop\u2026"', full: 'asks "Drop the table, or keep it?"', since }] })
+    const copy = named('bravo', {
+      asks: [{ id: 'call', what: 'wants to copy the test files', full: 'wants to run cp -R a b', since }],
+      doing: { what: 'Copy the test files', at: NOW - 2 * MINUTE },
+    })
+
+    expect(detail(question)).toMatch(/^asks "Drop the table, or keep it\?" \(1m\)/)
+    expect(detail(copy)).toBe('wants to copy the test files (1m)\n$ cp -R a b')
+    // In a message to Claude the plain words are enough.
+    expect(chatDraft(copy, given([copy]))).toBe('The agent "bravo" needs a look: wants to copy the test files (1m). Can you check on it?')
   })
 
   test('a failure that quotes the last words does not say them twice', () => {

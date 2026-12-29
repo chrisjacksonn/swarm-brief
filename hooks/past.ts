@@ -104,7 +104,8 @@ function keepActive(agent: Agent): PastActive {
     isWorkflow: agent.isWorkflow,
     startedAt: agent.startedAt,
     swarm: agent.swarm,
-    asks: agent.asks.map(ask => ({ ...ask })),
+    // One that auto mode is checking is left out: after a reload the end of that check would go unheard.
+    asks: agent.asks.filter(ask => ask.isBeingChecked !== true).map(ask => ({ ...ask })),
   }
 
   if (agent.name !== undefined) {

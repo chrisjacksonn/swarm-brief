@@ -7,7 +7,7 @@ import { pastKey, pastOf, rejoin, restorePast } from '../hooks/past'
 import {
   activeCount,
   createTracker,
-  noteAsk,
+  noteAsk, noteAutoCheck,
   noteCallStart,
   noteSpawn,
   noteTurnEnd,
@@ -94,6 +94,18 @@ describe('pastOf', () => {
     expect(kept?.asks).toEqual([{ id: 'call-1', what: 'wants to run git push', since: T0 + MINUTE }])
     expect(Array.from(kept?.prompt ?? '')).toHaveLength(300)
     expect(JSON.parse(JSON.stringify(pastOf(t)))).toEqual(pastOf(t))
+  })
+
+  test("leaves out an ask that is still in auto mode's own check", () => {
+    const t = createTracker()
+
+    noteSpawn(t, { ...HEARD, agentId: 'd', name: 'deployer' }, LIMITS, T0)
+    noteAsk(t, 'd', PUSH, T0 + MINUTE)
+    noteAutoCheck(t, 'd', PUSH.id, true, T0 + MINUTE)
+    expect(pastOf(t).active?.[0]?.asks).toEqual([])
+
+    noteAutoCheck(t, 'd', PUSH.id, false, T0 + 2 * MINUTE)
+    expect(pastOf(t).active?.[0]?.asks).toEqual([{ id: 'call-1', what: 'wants to run git push', since: T0 + 2 * MINUTE }])
   })
 
   test('keeps what the brief needs of each one', () => {

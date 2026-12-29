@@ -29,6 +29,7 @@ import {
   createTracker,
   noteAlive,
   noteAsk,
+  noteAutoCheck,
   noteCallAllowed,
   noteCallEnd,
   noteCallStart,
@@ -1589,6 +1590,29 @@ export const register: Register = on => {
         },
       )
     }
+
+    return verdict
+  })
+
+  // Auto mode's own check of a call, which can take far longer than the wait
+  // that otherwise tells a person's turn. Its verdict goes up exactly as it came.
+  on('tool.judge', { agentId: IN_AN_AGENT }, ($, e, next) => {
+    const verdict = next(e)
+    const note = (isChecking: boolean) => {
+      try {
+        if (e.agentId !== undefined) {
+          noteAutoCheck(tracker, e.agentId, e.tool_use_id, isChecking, nowMs())
+        }
+      } catch (error) {
+        report($, "noting auto mode's check", error)
+      }
+    }
+
+    note(true)
+    verdict.then(
+      () => note(false),
+      () => note(false),
+    )
 
     return verdict
   })

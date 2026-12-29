@@ -271,6 +271,20 @@ describe('an opened row', () => {
     await ui.unmount()
   })
 
+  test('a shell command in an opened row takes two rows at most, and nothing else is cut', async ($, on) => {
+    const one = part('ceph', 'wants to copy\u2026', [step('a', 'ceph', 'wants to copy\u2026', true)])
+
+    drawing(on, { ...EMPTY, look: [one] }, () => 'wants to copy the files (1m)\n$ cp -R a b\nStill at it.', ['part:ceph'])
+
+    const ui = await $.ui.mount({ ...PANE, requestId: 'own', surface: 'terminal' })
+    const rows = async (text: string) => (await ui.find({ type: 'Text', text }))?.props.maxLines
+
+    expect(await rows('$ cp -R a b')).toBe(2)
+    expect(await rows('wants to copy the files (1m)')).toBeUndefined()
+    expect(await rows('Still at it.')).toBeUndefined()
+    await ui.unmount()
+  })
+
   test('an agent of a part opens under its own step', async ($, on) => {
     drawing(on, SAMPLE, id => (id === 'd2' ? LONG : ''), ['part:docdb', 'step:d2'])
 

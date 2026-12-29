@@ -67,8 +67,9 @@ export function finishedAt(agent: Agent): number | undefined {
 }
 
 /**
- * The asks that count as "needs you": open long enough that no automatic
- * check is still deciding them. An ended agent waits on nobody.
+ * The asks that count as "needs you": not in auto mode's own check, and open
+ * long enough that no other automatic check is still deciding them. An ended
+ * agent waits on nobody.
  */
 export function openAsks(agent: Agent, limits: Limits, now: number): Ask[] {
   if (isEnded(agent)) {
@@ -77,7 +78,7 @@ export function openAsks(agent: Agent, limits: Limits, now: number): Ask[] {
 
   const floor = limits.needsYouAfterSeconds * 1000
 
-  return agent.asks.filter(ask => now - ask.since >= floor)
+  return agent.asks.filter(ask => ask.isBeingChecked !== true && now - ask.since >= floor)
 }
 
 // A name that is really an id says nothing to a person: show the task instead.

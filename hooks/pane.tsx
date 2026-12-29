@@ -4,7 +4,7 @@ import type { ElementTable, RenderElement } from 'claude-code'
 
 import type { Brief, Mark, Part, Step } from '../types'
 
-import { settledNote, stoppedNote } from './brief'
+import { COMMAND_SIGN, settledNote, stoppedNote } from './brief'
 import { rowsOf } from './text'
 
 /** The elements the pane draws with: the table of every surface has these three. */
@@ -34,6 +34,8 @@ const MOST_STEPS = 40
 const MAX_OPEN = 10
 // The rows a text takes until it is opened.
 const CLOSED_ROWS = 2
+// The rows a shell command takes in an opened row.
+const COMMAND_ROWS = 2
 // The widest the column of names gets.
 const NAME_CELLS = 20
 // The widest one agent's block in the strip gets.
@@ -408,7 +410,7 @@ function row(ui: PaneElements, view: PaneView, one: Row): RenderElement {
       {lines.length > 0 && (
         <Box flexDirection="column" paddingLeft={4}>
           {lines.map(line => (
-            <Text>{line}</Text>
+            <Text maxLines={line.startsWith(COMMAND_SIGN) ? COMMAND_ROWS : undefined}>{line}</Text>
           ))}
         </Box>
       )}

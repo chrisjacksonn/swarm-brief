@@ -305,3 +305,69 @@ describe('the button under an opened row', () => {
     expect(w.toasts[w.toasts.length - 1]).toMatch(/busy/)
   })
 })
+
+describe("auto mode's own check", () => {
+  /** An agent whose call auto mode is checking. The check goes on until its time is up. */
+  async function checking($: Engine, w: ReturnType<typeof world>): Promise<{ check: Promise<unknown> }> {
+    const input = { command: 'git push origin main' }
+
+    w.hasNoChannel = true
+    w.checkTakes = MINUTE
+    await start($)
+    await spawn($, w, 'scan')
+
+    w.verdict = 'ask'
+    await $.tool.check({ tool: 'Bash', input, tool_use_id: 'call-1', agentId: idOf('scan'), approver: 'person' })
+
+    const check = $.tool.judge({ tool: 'Bash', input, tool_use_id: 'call-1', agentId: idOf('scan'), approver: 'person' })
+
+    return { check }
+  }
+
+  test('is nobody waiting on the person, however long it takes', async ($, on) => {
+    const w = world(on)
+    const { check } = await checking($, w)
+
+    await w.clock.advance(55 * SECOND)
+    expect(w.toasts).toEqual([])
+    expect(await band($)).toEqual([])
+    expect(await drawn($)).not.toMatch(/NEEDS A LOOK|1 needs you/)
+
+    // Allowed: the call runs, and nothing was ever said.
+    await w.clock.advance(5 * SECOND)
+    await check
+    await $.tool.call({ tool: 'Bash', command: 'git push origin main', tool_use_id: 'call-1', agentId: idOf('scan') })
+    await w.clock.advance(MINUTE)
+    expect(w.toasts).toEqual([])
+  })
+
+  test('hands the question to the person: then it does need them', async ($, on) => {
+    const w = world(on)
+
+    w.autoVerdict = 'ask'
+
+    const { check } = await checking($, w)
+
+    await w.clock.advance(MINUTE)
+    await check
+    await w.clock.advance(5 * SECOND)
+    expect(w.toasts).toEqual([])
+
+    await w.clock.advance(10 * SECOND)
+    expect(w.toasts).toEqual(['scan needs you: wants to run git push origin main. Answer below.'])
+  })
+
+  test('its verdict goes up as it came', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'scan')
+
+    for (const verdict of ['allow', 'deny', 'ask'] as const) {
+      w.autoVerdict = verdict
+      expect(
+        await $.tool.judge({ tool: 'Bash', input: { command: 'ls' }, tool_use_id: `call-${verdict}`, agentId: idOf('scan') }),
+      ).toEqual({ decision: verdict })
+    }
+  })
+})

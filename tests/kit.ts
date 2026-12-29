@@ -81,6 +81,9 @@ export function world(on: On, options: Options = {}) {
     agents: options.agents ?? ([] as AgentInfo[]),
     spawnIds: [] as string[],
     verdict: 'allow' as 'allow' | 'ask' | 'deny',
+    /** Auto mode's own check of a call: how long it takes, and what it decides. */
+    checkTakes: 0,
+    autoVerdict: 'allow' as 'allow' | 'ask' | 'deny',
     failing: [] as string[],
     pane: options.pane ?? ('closed' as 'closed' | 'drawn' | 'undrawn'),
     isNarrow: false,
@@ -122,6 +125,13 @@ export function world(on: On, options: Options = {}) {
   on('agent.spawn', () => ({ model: 'test-model', agentId: w.spawnIds.shift() ?? 'unannounced' }))
   on('tool.call', () => ({ result: { fromCall: true } }))
   on('tool.check', () => ({ decision: w.verdict }))
+  on('tool.judge', async () => {
+    if (w.checkTakes > 0) {
+      await clock.sleep(w.checkTakes)
+    }
+
+    return { decision: w.autoVerdict }
+  })
   on('tool.run', (_, e) => {
     const command = 'command' in e ? String(e.command) : ''
 

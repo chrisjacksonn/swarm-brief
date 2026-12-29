@@ -1,6 +1,6 @@
 // Turns the tracker's records into the words the pane shows. Pure: no `$`, no clock.
 
-import type { Agent, Brief, Finding, Limits, Mark, Memo, Part, Problem, ProblemKind, Step } from '../types'
+import type { Agent, Ask, Brief, Finding, Limits, Mark, Memo, Part, Problem, ProblemKind, Step } from '../types'
 
 import { canVisit, finishedAt, isStoppedOnPurpose, nameAgents, openAsks, outcome } from './agents'
 import { placeAgents } from './parts'
@@ -38,6 +38,8 @@ export type BriefInput = {
   isRejoined?: boolean
 }
 
+/** What a line of an opened row starts with when it is a shell command. */
+export const COMMAND_SIGN = '$ '
 // The most of a question that is shown: it is read before it is answered, so it is kept whole.
 const MAX_FULL = 4000
 // The most an opened agent says of itself. Little enough to take in at a glance, and never cut in its middle.
@@ -185,6 +187,19 @@ function judge(input: BriefInput): Swarm {
   }
 }
 
+/**
+ * An opened ask. A question is there in full, since it is read before it is
+ * answered. A shell command stands on a line of its own under the plain words,
+ * which the pane keeps short: the dialog that asks shows all of it.
+ */
+function askInFull(ask: Ask, age: string): string {
+  const command = /^wants to run (.*)$/s.exec(ask.full ?? '')?.[1]
+
+  return command === undefined
+    ? `${clean(ask.full ?? ask.what, MAX_FULL)} (${age})`
+    : `${clean(ask.what, MAX_FULL)} (${age})\n${COMMAND_SIGN}${clean(command, MAX_FULL)}`
+}
+
 /** What waits on the person or looks wrong, by agent, the most pressing first. */
 function troublesOf(input: BriefInput, names: ReadonlyMap<string, string>): Map<string, Trouble[]> {
   const found = new Map<string, Trouble[]>()
@@ -199,7 +214,7 @@ function troublesOf(input: BriefInput, names: ReadonlyMap<string, string>): Map<
       add({
         agent,
         text: `${clean(ask.what, 200)} (${age})`,
-        full: `${clean(ask.full ?? ask.what, MAX_FULL)} (${age})`,
+        full: askInFull(ask, age),
         rank: 0,
         at: ask.since,
       })
@@ -679,6 +694,7 @@ export function stepDetail(agent: Agent, input: BriefInput): string {
   const said = how === undefined ? '' : (told ?? inBrief(agent.answer ?? '', MAX_SAID))
   // How an agent failed is often its last words: then they are not said twice.
   const [lead = '', ...rest] = said.split('\n')
+  const doing = doingWhat(agent, MAX_SAID).toLowerCase()
   const answer = lead !== '' && wrong.some(text => text.includes(lead.replace(/[.\u2026]+$/, ''))) ? rest.join('\n') : said
   // A headline that is only the start of the answer is not said twice.
   const isRepeat = finding !== null && answer.startsWith(finding.replace(/[\s.\u2026]+$/, ''))
@@ -686,7 +702,8 @@ export function stepDetail(agent: Agent, input: BriefInput): string {
   return clip(
     [
       ...wrong,
-      ...(how === undefined ? [doingWords(agent, input.now, MAX_SAID)] : []),
+      // What it asks for is often said in the very words of what it is doing.
+      ...(how === undefined && !wrong.some(text => text.toLowerCase().includes(doing)) ? [doingWords(agent, input.now, MAX_SAID)] : []),
       ...(finding === null || isRepeat ? [] : [finding]),
       ...(answer === '' ? [] : [answer]),
     ].join('\n'),
@@ -702,6 +719,7 @@ export function chatDraft(agent: Agent, input: BriefInput): string {
   const who = `The agent "${clean(agent.name ?? agent.description, 80)}"`
   const said = stepDetail(agent, input)
     .split('\n')
+    .filter(line => !line.startsWith(COMMAND_SIGN))
     .map(line => (/[.!?\u2026]$/.test(line) ? line : `${line}.`))
     .join(' ')
   const isOpen = readAnswers(input.memo).verdict(agent)?.isOpen === true
