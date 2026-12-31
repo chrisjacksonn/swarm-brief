@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Agent, Brief, Finding, Limits, Memo, Part, Problem } from '../types'
 
-import { briefText, buildBrief, chatDraft, findingFor, partNotes, settledNote, stepDetail, stoppedNote, swarmMark } from '../hooks/brief'
+import { briefText, buildBrief, chatDraft, findingFor, headOf, partNotes, settledNote, stepDetail, stoppedNote, swarmMark } from '../hooks/brief'
 import type { BriefInput } from '../hooks/brief'
 import { fingerprint } from '../hooks/written'
 
@@ -774,6 +774,58 @@ describe('names', () => {
     for (const id of ids) {
       expect(`${seen.join(' ')} ${briefText(brief)}`).not.toContain(id)
     }
+  })
+})
+
+describe('after the pane was closed', () => {
+  /** As it opens again, when it was closed `minutes` ago. */
+  const reopened = (minutes: number, agents: Agent[], findings: Finding[] = [], memo: Partial<Memo> = {}, problems: Problem[] = []) =>
+    buildBrief(remembering(given(agents, findings, { problems }), { clearedAt: NOW - minutes * MINUTE, ...memo }))
+
+  test('what had finished by then is gone, from the counts too', () => {
+    const brief = reopened(3, [finished('scan', 5), named('docs')])
+
+    expect(groups(brief)).toEqual({ look: [], progress: ['docs'], settled: [] })
+    expect([brief.title, brief.counts, brief.strip.done]).toEqual(['1 agent', '0 done, 1 working', 0])
+  })
+
+  test('what finished since is there', () => {
+    const brief = reopened(3, [finished('scan', 5), finished('docs', 1)])
+
+    expect(namesOf(brief.settled)).toEqual(['docs'])
+    expect([brief.title, brief.counts]).toEqual(['Nothing running', '1 agent \u00b7 1 done'])
+  })
+
+  test('with nothing left to show it says so in a line', () => {
+    const brief = reopened(3, [finished('scan', 5), finished('docs', 4)])
+
+    expect([brief.title, brief.counts, brief.summary]).toEqual(['Nothing running', 'Last swarm: 2 done', ''])
+    expect(headOf(brief)).toBe('Nothing running. Last swarm: 2 done.')
+    expect(briefText(brief)).not.toMatch(/Summary|scan|docs/)
+  })
+
+  test('a failed agent and an open problem stay until Caught up', () => {
+    const agents = [finished('scan', 5, { state: 'failed' }), finished('docs', 5), finished('lint', 5)]
+    const open = [finding(['docs'], 'The build is broken.', { isOpen: true })]
+    const failed = [problem('failed', ['scan'], 'failed after 5m')]
+
+    expect(groups(reopened(3, agents, open, {}, failed))).toEqual({ look: ['scan', 'docs'], progress: [], settled: [] })
+    expect(groups(reopened(3, agents, open, { caughtUpAt: NOW - 4 * MINUTE }, failed))).toEqual({
+      look: [],
+      progress: [],
+      settled: [],
+    })
+  })
+
+  test('a summary made before it is not shown for what is left', () => {
+    const agents = [finished('scan', 5), named('docs')]
+    const written = { at: NOW - 4 * MINUTE, read: 'Scan is done.', findings: [], counts: '1 done, 1 working' }
+
+    expect(reopened(3, agents, [], { written }).summary).not.toMatch(/Scan is done/)
+  })
+
+  test('nothing is left out while it was never closed', () => {
+    expect(namesOf(build([finished('scan', 5), named('docs')]).settled)).toEqual(['scan'])
   })
 })
 

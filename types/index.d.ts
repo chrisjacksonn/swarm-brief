@@ -376,6 +376,11 @@ export type Memo = {
   lookedAt: number
   /** The last time they pressed Caught up: what had ended by then is dealt with. */
   caughtUpAt?: number
+  /**
+   * The last time they closed the pane: what had finished by then has been
+   * seen, and is left out from then on unless it still needs a look.
+   */
+  clearedAt?: number
   /** Keys of the problems and asks already notified, oldest first, bounded. */
   notified: string[]
   tokens: Tokens

@@ -107,12 +107,14 @@ export function drawPane(
       </Text>
       {brief.counts !== '' && <Text>{brief.counts}</Text>}
       {strip(ui, brief.strip, view.columns - 1)}
-      <Box marginTop={1}>
-        <Text>
-          <Text weight="bold">Summary:</Text>
-          {` ${brief.summary}`}
-        </Text>
-      </Box>
+      {brief.summary !== '' && (
+        <Box marginTop={1}>
+          <Text>
+            <Text weight="bold">Summary:</Text>
+            {` ${brief.summary}`}
+          </Text>
+        </Box>
+      )}
       <Box flexDirection="column" overflowY="scroll" paddingRight={3}>
         {brief.look.length > 0 && (
           <Box flexDirection="column" marginTop={1}>

@@ -4,7 +4,7 @@ import type { AgentInfo, EngineInterface, Register } from 'claude-code'
 import type { Agent, Alert, Brief, Limits, Listed, Memo, Past, PastActive, Problem, Written } from '../types'
 
 import { agentNames, canVisit, finishedAt, isEnded, nameAgents, openAsks, outcome } from './agents'
-import { KIND_WORDS, briefText, buildBrief, chatDraft, findingFor, partNotes, stepDetail, swarmMark } from './brief'
+import { KIND_WORDS, briefText, buildBrief, chatDraft, findingFor, headOf, partNotes, stepDetail, swarmMark } from './brief'
 import type { BriefInput } from './brief'
 import { findProblems } from './checks'
 import {
@@ -230,6 +230,8 @@ let demoTimer: { cancel: () => void } | undefined
 let openedForSwarm = 0
 let mayBeUndrawn = false
 let isPaneDrawn = false
+// Whether the person's own /swarm-brief drew it: with nothing running, no look asks again.
+let wasPlaced = false
 
 // The written part
 let isWriting = false
@@ -1277,6 +1279,15 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
     openedForSwarm = tracker.swarm
   }
 
+  if (isFromPerson) {
+    wasPlaced = opened.isPlaced
+
+    if (!opened.isPlaced && memo.lookedAt > 0) {
+      // Too narrow for a pane, so there is none to close: the last answer is what they saw.
+      memo = { ...memo, clearedAt: Math.max(memo.clearedAt ?? 0, memo.lookedAt) }
+    }
+  }
+
   await lookBriefly($)
 
   // Marked after the look and not before it, and one tick past it: what that
@@ -1287,7 +1298,7 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
   if (isFromPerson) {
     // What finished since the previous look shows now, and this look is the
     // mark the next one starts from.
-    memo = { ...memo, since: memo.lookedAt === 0 ? now : memo.lookedAt, lookedAt: now + 1 }
+    memo = { ...memo, since: memo.lookedAt === 0 ? now : Math.max(memo.lookedAt, memo.clearedAt ?? 0), lookedAt: now + 1 }
     await saveMemo($)
   }
 
@@ -1301,7 +1312,7 @@ async function openBrief($: EngineInterface, isFromPerson: boolean): Promise<str
 
   if (opened.isPlaced) {
     // The pane beside it holds the rest.
-    return brief.counts === '' ? brief.title : `${brief.title}: ${brief.counts}`
+    return headOf(brief)
   }
 
   // No pane: the whole brief, in the answer.
@@ -1412,6 +1423,26 @@ async function caughtUp($: EngineInterface): Promise<void> {
   }
 }
 
+/**
+ * The pane was closed, so the person has seen what was on it: the next time
+ * it opens, by whatever way, it starts from there. A pane that was never drawn
+ * showed them nothing, and the demo's agents were not theirs.
+ */
+async function noteClosed($: EngineInterface): Promise<void> {
+  const wasSeen = (wasPlaced || isPaneDrawn) && demoBegan === 0 && shownAt > 0
+
+  wasPlaced = false
+  isPaneDrawn = false
+
+  if (!wasSeen) {
+    return
+  }
+
+  // Up to the brief that was on show: what finished after it was not seen.
+  memo = { ...memo, clearedAt: Math.max(memo.clearedAt ?? 0, shownAt + 1) }
+  await saveMemo($)
+}
+
 /** Opens a line of the pane that was cut short, or closes it again. */
 async function toggleLine($: EngineInterface, key: string): Promise<void> {
   try {
@@ -1456,6 +1487,18 @@ export const register: Register = on => {
     }
 
     return next(e)
+  })
+
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    const closed = await next(e)
+
+    try {
+      await noteClosed($)
+    } catch (error) {
+      report($, 'noting that the pane was closed', error)
+    }
+
+    return closed
   })
 
   on('command.run', { command: 'swarm-brief' }, async ($, e) => {

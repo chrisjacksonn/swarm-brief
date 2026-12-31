@@ -1060,6 +1060,29 @@ describe('since you last looked', () => {
   })
 })
 
+describe('with no room for a pane', () => {
+  test('each answer tells of a result once', async ($, on) => {
+    const w = world(on)
+
+    w.isNarrow = true
+    await start($)
+    await spawn($, w, 'dep-scan', 'api-docs')
+    await answer($, 'dep-scan', 'Only lodash is outdated.')
+    finish(w, 'dep-scan')
+    await w.clock.advance(MINUTE)
+
+    const ask = async () => (await $.command.run({ command: 'swarm-brief', args: '', ...TYPED })).text ?? ''
+
+    expect(await ask()).toMatch(/Only lodash is outdated/)
+    await w.clock.advance(MINUTE)
+
+    const again = await ask()
+
+    expect(again).toMatch(/1 agent: 0 done, 1 working/)
+    expect(again).not.toMatch(/lodash/)
+  })
+})
+
 describe('the written part', () => {
   test('is never asked for while the pane is closed', async ($, on) => {
     const w = world(on)

@@ -89,8 +89,10 @@ type Swarm = {
   said: Said
   names: ReadonlyMap<string, string>
   steps: ReadonlyMap<string, string>
-  /** The agents of the current swarm. */
+  /** The agents of the current swarm, without those the person has seen the end of. */
   current: Agent[]
+  /** All of them. */
+  all: Agent[]
   /** How many parts the current swarm works on. */
   partCount: number
   look: Judged[]
@@ -124,8 +126,8 @@ function judge(input: BriefInput): Swarm {
   const troubled = troublesOf(input, names)
   const said = readAnswers(memo)
   const parts = new Map<string, Judged>()
-  const current: Agent[] = []
-  const currentParts = new Set<string>()
+  const all: Agent[] = []
+  const kept = new Set<Agent>()
 
   for (const agent of [...agents].sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))) {
     const place = places.get(agent.id)
@@ -136,8 +138,7 @@ function judge(input: BriefInput): Swarm {
     steps.set(agent.id, place?.step ?? '')
 
     if (isCurrent) {
-      current.push(agent)
-      currentParts.add(key)
+      all.push(agent)
     }
 
     // Of an older swarm only what is still going on, or news.
@@ -163,9 +164,25 @@ function judge(input: BriefInput): Swarm {
     parts.set(key, part)
   }
 
-  for (const part of parts.values()) {
+  // Judged with every agent there, since a later one may have dealt with what
+  // an earlier one reported. Only then is what the person has seen left out.
+  for (const [key, part] of parts) {
     decide(part, troubled, said, memo.caughtUpAt ?? 0)
+    part.agents = part.agents.filter(
+      agent =>
+        outcome(agent) === undefined ||
+        finishedSince(agent, memo.clearedAt ?? 0) ||
+        part.open?.agent === agent ||
+        part.troubles.some(trouble => trouble.agent === agent),
+    )
+    part.agents.forEach(agent => kept.add(agent))
+
+    if (part.agents.length === 0) {
+      parts.delete(key)
+    }
   }
+
+  const current = all.filter(agent => kept.has(agent))
 
   const inState = (state: Judged['state']) => [...parts.values()].filter(part => part.state === state)
   const first = (part: Judged) => part.troubles[0]
@@ -176,7 +193,8 @@ function judge(input: BriefInput): Swarm {
     names,
     steps,
     current,
-    partCount: currentParts.size,
+    all,
+    partCount: [...parts.values()].filter(part => part.agents.some(agent => agent.swarm === input.swarm)).length,
     look: inState('look').sort(
       (a, b) => (first(a)?.rank ?? 0) - (first(b)?.rank ?? 0) || (first(a)?.at ?? 0) - (first(b)?.at ?? 0),
     ),
@@ -398,8 +416,15 @@ function endOf(part: Judged): number {
 export function buildBrief(input: BriefInput): Brief {
   const swarm = judge(input)
   const { memo, now } = input
-  const isOver = swarm.current.length > 0 && !isRunning(swarm)
-  const counts = isOver ? endCounts(swarm) : countsOf(swarm).join(', ')
+  const isOver = swarm.all.length > 0 && !isRunning(swarm)
+  const isAllSeen = isOver && swarm.current.length === 0
+  const counts = isAllSeen
+    ? `Last swarm: ${countsOf({ ...swarm, current: swarm.all }).join(', ')}`
+    : isOver
+      ? endCounts(swarm)
+      : countsOf(swarm).join(', ')
+  // With nothing on show there is nothing to sum up.
+  const isBare = isAllSeen && [swarm.look, swarm.stopped, swarm.settled].every(parts => parts.length === 0)
 
   return {
     hasAgents: input.agents.length > 0,
@@ -407,7 +432,7 @@ export function buildBrief(input: BriefInput): Brief {
     title: isOver ? endTitle(swarm) : titleOf(swarm),
     counts,
     strip: stripOf(swarm),
-    summary: summaryOf(swarm, counts),
+    summary: isBare ? '' : summaryOf(swarm, counts),
     look: swarm.look.map(part => drawn(swarm, part, cut => lookText(swarm, part, cut), lookMark(part))),
     progress: swarm.progress.map(part => drawn(swarm, part, cut => progressText(swarm, part, cut), 'working')),
     healthy: healthyNote(swarm),
@@ -465,7 +490,12 @@ function countsOf({ current, input }: Swarm): string[] {
 }
 
 /** `Swarm finished in 14m`, from its first agent's start to its last one's end. */
-function endTitle({ current }: Swarm): string {
+function endTitle({ current, all }: Swarm): string {
+  // The rest was seen before, so what is on show is not the whole swarm.
+  if (current.length < all.length) {
+    return 'Nothing running'
+  }
+
   const start = Math.min(...current.map(agent => agent.startedAt))
   const end = Math.max(...current.map(agent => finishedAt(agent) ?? agent.lastActivityAt))
   const took = end - start < 60_000 ? 'less than a minute' : ago(end - start)
@@ -794,7 +824,10 @@ function summaryOf(swarm: Swarm, counts: string): string {
     // New agents alone are no reason to call the model, but they make it old too.
     const isCurrent = isWrittenCurrent !== false && memo.written.counts === counts
 
-    if (isCurrent || now - memo.written.at < SUMMARY_HOLDS_MS) {
+    // One made before the pane was closed tells of agents that are no longer on show.
+    const isHeld = memo.written.at >= (memo.clearedAt ?? 0) && now - memo.written.at < SUMMARY_HOLDS_MS
+
+    if (isCurrent || isHeld) {
       return text
     }
   }
@@ -899,6 +932,15 @@ export function settledNote(settled: readonly Part[]): string {
   return `${plural(settled.length, 'part', 'parts')}${fresh > 0 ? `, ${fresh} new` : ''}`
 }
 
+/** The title and the counts on one line. */
+export function headOf({ title, counts, summary }: Brief): string {
+  if (counts === '') {
+    return title
+  }
+
+  return summary === '' ? `${title}. ${counts}.` : `${title}: ${counts}`
+}
+
 /** The same brief as plain text, for a place with no pane. */
 export function briefText(brief: Brief): string {
   if (!brief.hasAgents) {
@@ -909,8 +951,8 @@ export function briefText(brief: Brief): string {
     parts.length === 0 ? [] : [heading, ...parts.map(part => `  ${part.name}: ${part.text}`)]
 
   return [
-    brief.counts === '' ? brief.title : `${brief.title}: ${brief.counts}`,
-    `Summary: ${brief.summary}`,
+    headOf(brief),
+    ...(brief.summary === '' ? [] : [`Summary: ${brief.summary}`]),
     ...rows(brief.isOver ? 'Left for you:' : 'Needs a look:', brief.look),
     ...rows('In progress:', brief.progress),
     ...(brief.stopped.length === 0 ? [] : [`Stopped on purpose: ${brief.stopped.map(part => part.name).join(', ')}`]),
