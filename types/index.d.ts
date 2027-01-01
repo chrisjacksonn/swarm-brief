@@ -124,6 +124,8 @@ export type Agent = {
   /** False for an agent known only from events, which is how workflow agents appear. */
   isListed: boolean
   isWorkflow: boolean
+  /** The workflow run that started it, when one did. */
+  run?: string
   state: AgentState
   startedAt: number
   /**
@@ -206,6 +208,8 @@ export type SpawnNote = {
   parentId?: string
   cwd?: string
   isWorkflow: boolean
+  /** The workflow run that starts it, when one does. */
+  run?: string
   /** True when the spawn wakes an agent that had ended. */
   isResume: boolean
 }
@@ -362,6 +366,8 @@ export type Brief = {
   stopped: Part[]
   /** Everything else, with what is new since the person last looked first. */
   settled: Part[]
+  /** Problems of earlier swarms that nobody dealt with. Left out when there are none. */
+  earlier?: Part[]
   /** Set when the last model call failed: how old the written part is, and why. */
   stale: string | null
   /** The brief's own running token use, or null before the first call. */
@@ -421,6 +427,7 @@ export type PastAgent = {
   endReason?: 'answer' | 'aborted' | 'refusal' | 'error'
   swarm: number
   isWorkflow: boolean
+  run?: string
 }
 
 /**
@@ -439,6 +446,7 @@ export type PastActive = {
   prompt?: string
   isListed: boolean
   isWorkflow: boolean
+  run?: string
   startedAt: number
   swarm: number
   asks: Ask[]

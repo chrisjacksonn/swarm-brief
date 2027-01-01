@@ -101,6 +101,8 @@ type Swarm = {
   progress: Judged[]
   stopped: Judged[]
   settled: Judged[]
+  /** What is still wrong from earlier swarms, in parts of its own. */
+  earlier: Judged[]
 }
 
 type Known = { names: ReadonlyMap<string, string>; places: ReadonlyMap<string, Place> }
@@ -156,20 +158,42 @@ function judge(input: BriefInput): Swarm {
     parts.set(key, part)
   }
 
-  // Judged with every agent there, since a later one may have dealt with what
-  // an earlier one reported. Only then is what the person has seen left out: of
-  // this swarm what had ended when the pane was closed, of an older one all
-  // that is no news. What is still wrong stays, however old it is.
-  const clearedAt = memo.clearedAt ?? 0
+  // The brief is about the swarm at hand. Of an earlier one that is over, only
+  // what is still wrong is kept, apart from the rest.
+  const isAtHand = (agent: Agent) => agent.swarm === input.swarm || outcome(agent) === undefined
+  const earlier: Judged[] = []
 
+  // Judged with every agent there, since a later one may have dealt with what
+  // an earlier one reported. Only then are the earlier swarms set apart, and
+  // what had ended when the person closed the pane is left out.
   for (const [key, part] of parts) {
     decide(part, troubled, said, memo.caughtUpAt ?? 0)
+
+    const old = part.troubles.filter(trouble => !isAtHand(trouble.agent))
+
+    if (old.length > 0) {
+      earlier.push({
+        ...part,
+        key: `earlier:${key}`,
+        state: 'look',
+        agents: part.agents.filter(agent => old.some(trouble => trouble.agent === agent)),
+        troubles: old,
+      })
+    }
+
+    part.troubles = part.troubles.filter(trouble => isAtHand(trouble.agent))
+
+    if (part.open !== undefined && !isAtHand(part.open.agent)) {
+      delete part.open
+    }
+
     part.agents = part.agents.filter(
       agent =>
         outcome(agent) === undefined ||
-        finishedSince(agent, agent.swarm === input.swarm ? clearedAt : Math.max(clearedAt, memo.since)) ||
-        part.open?.agent === agent ||
-        part.troubles.some(trouble => trouble.agent === agent),
+        (isAtHand(agent) &&
+          (finishedSince(agent, memo.clearedAt ?? 0) ||
+            part.open?.agent === agent ||
+            part.troubles.some(trouble => trouble.agent === agent))),
     )
     part.state = stateOf(part)
     part.agents.forEach(agent => kept.add(agent))
@@ -183,6 +207,8 @@ function judge(input: BriefInput): Swarm {
 
   const inState = (state: Judged['state']) => [...parts.values()].filter(part => part.state === state)
   const first = (part: Judged) => part.troubles[0]
+  const pressing = (a: Judged, b: Judged) =>
+    (first(a)?.rank ?? 0) - (first(b)?.rank ?? 0) || (first(a)?.at ?? 0) - (first(b)?.at ?? 0)
 
   return {
     input,
@@ -192,13 +218,12 @@ function judge(input: BriefInput): Swarm {
     current,
     all,
     partCount: [...parts.values()].filter(part => part.agents.some(agent => agent.swarm === input.swarm)).length,
-    look: inState('look').sort(
-      (a, b) => (first(a)?.rank ?? 0) - (first(b)?.rank ?? 0) || (first(a)?.at ?? 0) - (first(b)?.at ?? 0),
-    ),
+    look: inState('look').sort(pressing),
     // The longest at it first: they are the likeliest to be stuck.
     progress: inState('progress').sort((a, b) => startOf(a) - startOf(b)),
     stopped: inState('stopped').sort((a, b) => endOf(b) - endOf(a)),
     settled: inState('settled').sort((a, b) => endOf(b) - endOf(a)),
+    earlier: earlier.sort(pressing),
   }
 }
 
@@ -443,6 +468,9 @@ export function buildBrief(input: BriefInput): Brief {
     healthy: healthyNote(swarm),
     stopped: swarm.stopped.map(part => drawn(swarm, part, cut => cut(stoppedText(swarm, part)), 'stopped')),
     settled: swarm.settled.map(part => drawn(swarm, part, cut => settledText(part, swarm.said, cut), settledMark(part))),
+    ...(swarm.earlier.length === 0
+      ? {}
+      : { earlier: swarm.earlier.map(part => drawn(swarm, part, cut => lookText(swarm, part, cut), lookMark(part))) }),
     stale: staleNote(memo, now),
     footer: footerLine(memo),
   }
@@ -806,14 +834,14 @@ function doingWords(agent: Agent, now: number, room: number): string {
 /**
  * What the summary depends on: the parts that need a look, and whether any
  * agent runs. Once that differs from when the model wrote it, it may say of a
- * part what is no longer so.
+ * part what is no longer so. And the swarm: one says nothing of the next.
  */
 export function swarmMark(input: BriefInput): string {
   return markOf(judge(input))
 }
 
 function markOf(swarm: Swarm): string {
-  return JSON.stringify([swarm.look.map(part => part.key).sort(), isRunning(swarm)])
+  return JSON.stringify([swarm.input.swarm, swarm.look.map(part => part.key).sort(), isRunning(swarm)])
 }
 
 function isRunning(swarm: Swarm): boolean {
@@ -930,6 +958,11 @@ export function stoppedNote(stopped: readonly Part[]): string {
   }`
 }
 
+/** `3 problems left from earlier tasks`: the one line they take until they are opened. */
+export function earlierNote(earlier: readonly Part[]): string {
+  return `${plural(earlier.length, 'problem', 'problems')} left from earlier tasks`
+}
+
 /** `SETTLED  13 parts, 6 new`: what stands beside the heading of the settled parts. */
 export function settledNote(settled: readonly Part[]): string {
   const fresh = settled.filter(part => part.isNew).length
@@ -964,6 +997,7 @@ export function briefText(brief: Brief): string {
     ...(brief.settled.length > FEW
       ? [`Settled (${settledNote(brief.settled)}): ${brief.settled.map(part => part.name).join(', ')}`]
       : rows('Settled:', brief.settled)),
+    ...(brief.earlier === undefined ? [] : [`${earlierNote(brief.earlier)}: ${brief.earlier.map(part => part.name).join(', ')}`]),
     ...(brief.stale === null ? [] : [brief.stale]),
     ...(brief.footer === null ? [] : [brief.footer]),
   ].join('\n')

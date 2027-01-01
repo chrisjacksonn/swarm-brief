@@ -20,7 +20,7 @@
 
 A colored strip shows every agent: green done, amber needs you, red wrong, gray working or stopped. Agents named after the same part share a row (`build checkout`, `fix checkout (2)`), and healthy rows fold into one line. Click any row to open it. An open problem comes with a button that takes you to the agent, or puts a message about it in your prompt if the agent is gone. A final wrap-up shows what is left for you.
 
-The pane opens by itself at 4 running agents in a terminal 144+ columns wide. Close it and open it again to start fresh: finished agents you have seen are gone, open problems stay.
+The pane opens by itself at 4 running agents in a terminal 144+ columns wide. It covers the task at hand: a new workflow, or agents started after 2 quiet minutes, start a new count, and problems left from earlier tasks fold into one line. Close it and open it again to start fresh: finished agents you have seen are gone, open problems stay.
 
 ## Install
 

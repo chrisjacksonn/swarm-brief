@@ -1662,6 +1662,90 @@ describe('swarms', () => {
   })
 })
 
+describe('workflow runs one after the other', () => {
+  /** Agents of one run, each given as how many seconds after T0 it starts and ends. */
+  function play(...runs: [run: string, ...spans: [from: number, to: number][]][]): Tracker {
+    const t = createTracker()
+    const events = runs.flatMap(([run, ...spans]) =>
+      spans.flatMap(([from, to], nr) => {
+        const agentId = `${run}-${nr + 1}`
+
+        return [
+          { at: from, go: () => noteSpawn(t, spawn({ agentId, isWorkflow: true, run }), LIMITS, T0 + from * SECOND) },
+          { at: to, go: () => noteTurnEnd(t, agentId, DONE, T0 + to * SECOND) },
+        ]
+      }),
+    )
+
+    events.filter(one => one.at !== Infinity).sort((a, b) => a.at - b.at).forEach(one => one.go())
+
+    return t
+  }
+
+  const counted = (t: Tracker) => ids(swarmAgents(t))
+
+  test('the next run, half a minute later, is counted alone', () => {
+    const t = play(['wf_a', [0, 100], [0, 200]], ['wf_b', [232, Infinity], [233, Infinity]])
+
+    expect(counted(t)).toEqual(['wf_b-1', 'wf_b-2'])
+    expect([t.swarm, t.swarmEndedAt, activeCount(t)]).toEqual([2, null, 2])
+  })
+
+  test('so it is when the run before ends a second after the next one began', () => {
+    const t = play(['wf_a', [0, 100], [5, 485]], ['wf_b', [484, Infinity], [484, Infinity]])
+
+    expect(counted(t)).toEqual(['wf_b-1', 'wf_b-2'])
+  })
+
+  test('five runs in an hour leave the agents of the last one', () => {
+    const t = play(
+      ['wf_a', [0, 2785], [0, 2940]],
+      ['wf_b', [3205, 3261], [3205, 3493]],
+      ['wf_c', [3566, 3809], [3568, 3983]],
+      ['wf_d', [4015, 4098], [4020, 4113], [4015, 4497]],
+      ['wf_e', [4496, Infinity], [4496, Infinity], [4496, 5605]],
+    )
+
+    expect(counted(t)).toEqual(['wf_e-1', 'wf_e-2', 'wf_e-3'])
+    expect(t.agents.size).toBe(12)
+  })
+
+  test('runs started together are one task, even when one is over at once', () => {
+    expect(counted(play(['wf_a', [0, 5]], ['wf_b', [1, Infinity]]))).toEqual(['wf_a-1', 'wf_b-1'])
+  })
+
+  test('a run that is still at work well into the next one shares its counts', () => {
+    const both = ['wf_a-1', 'wf_b-1']
+
+    expect(counted(play(['wf_a', [0, Infinity]], ['wf_b', [100, Infinity]]))).toEqual(both)
+    expect(counted(play(['wf_a', [0, 130]], ['wf_b', [100, Infinity]]))).toEqual(both)
+  })
+
+  test('the steps of one run are one task, however long it pauses between them', () => {
+    const t = play(['wf_a', [0, 100], [110, 200], [200 + (2 * HOUR) / SECOND, Infinity]])
+
+    expect(counted(t)).toEqual(['wf_a-1', 'wf_a-2', 'wf_a-3'])
+    expect(t.swarm).toBe(1)
+  })
+
+  test('agents started without a workflow shortly after a run join it', () => {
+    const t = play(['wf_a', [0, 100]])
+
+    noteSpawn(t, spawn({ agentId: 'b1' }), LIMITS, T0 + 130 * SECOND)
+    expect(counted(t)).toEqual(['wf_a-1', 'b1'])
+  })
+
+  test('a run leaves the agents that were started without a workflow before it', () => {
+    const t = createTracker()
+
+    noteSpawn(t, spawn({ agentId: 'a1' }), LIMITS, T0)
+    noteTurnEnd(t, 'a1', DONE, T0 + MINUTE)
+    noteSpawn(t, spawn({ agentId: 'b1', isWorkflow: true, run: 'wf_b' }), LIMITS, T0 + MINUTE + 30 * SECOND)
+
+    expect(counted(t)).toEqual(['b1'])
+  })
+})
+
 describe('forgetting earlier swarms', () => {
   /**
    * `count` agents, `old-0` first, that start together at `at` and end a

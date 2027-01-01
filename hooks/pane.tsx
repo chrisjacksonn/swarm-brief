@@ -4,7 +4,7 @@ import type { ElementTable, RenderElement } from 'claude-code'
 
 import type { Brief, Mark, Part, Step } from '../types'
 
-import { COMMAND_SIGN, settledNote, stoppedNote } from './brief'
+import { COMMAND_SIGN, earlierNote, settledNote, stoppedNote } from './brief'
 import { rowsOf } from './text'
 
 /** The elements the pane draws with: the table of every surface has these three. */
@@ -25,7 +25,7 @@ export type PaneView = {
 
 // The most rows a section shows until the person asks for the rest. What is in
 // progress and fine is one line until then, and so is what was stopped on purpose.
-const ROWS = { look: 12, progress: 0, stopped: 0, settled: 5 } as const
+const ROWS = { look: 12, progress: 0, stopped: 0, settled: 5, earlier: 0 } as const
 // The most rows it ever shows, and the most agents of one part. One pane may
 // draw 100,000 characters in all, and what stands last would be lost past it.
 const MOST_ROWS = 100
@@ -89,6 +89,8 @@ export function drawPane(
     )
   }
 
+  // One stored by an earlier version of the mod has none.
+  const earlier = brief.earlier ?? []
   const isFolded = brief.settled.length > ROWS.settled && !view.open.includes(allKey('settled'))
   // One width for the names of every group, so that the texts line up.
   const named = [
@@ -96,6 +98,7 @@ export function drawPane(
     ...(view.open.includes(allKey('progress')) ? brief.progress : []),
     ...(view.open.includes(allKey('stopped')) ? brief.stopped : []),
     ...(isFolded ? [] : brief.settled),
+    ...(view.open.includes(allKey('earlier')) ? earlier : []),
   ]
   const longest = Math.max(0, ...named.map(part => Array.from(part.name).length))
   const width = Math.min(longest, NAME_CELLS, Math.max(8, Math.floor(view.columns * 0.3)))
@@ -138,6 +141,7 @@ export function drawPane(
             {isFolded ? folded(ui, view, brief.settled) : rows(ui, view, 'settled', brief.settled, width)}
           </Box>
         )}
+        {earlier.length > 0 && fold(ui, view, 'earlier', 'FROM EARLIER TASKS', earlierNote(earlier), earlier, width)}
       </Box>
       {brief.stale !== null && (
         <Text dimColor color="warning">
@@ -188,7 +192,7 @@ function strip({ Text }: PaneElements, counts: Brief['strip'], room: number): Re
 function fold(
   ui: PaneElements,
   view: PaneView,
-  id: 'progress' | 'stopped',
+  id: 'progress' | 'stopped' | 'earlier',
   heading: string,
   note: string,
   parts: readonly Part[],

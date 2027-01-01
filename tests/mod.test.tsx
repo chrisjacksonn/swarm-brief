@@ -1084,15 +1084,22 @@ describe('a failure the next swarm finds', () => {
     const pane = await drawn($)
 
     expect(pane).toMatch(/1 agent:?\s0 done, 1 working/)
-    expect(pane).toMatch(/bundle-audit/)
-    expect(pane).not.toMatch(/dep-scan/)
+    expect(pane).toMatch(/1 problem left from earlier tasks/)
+    expect(pane).not.toMatch(/dep-scan|bundle-audit|needs a look/i)
     expect(w.toasts.length).toBe(told)
+
+    // A click says which, and where to go with it.
+    const opened = await $.ui.mount(PANE)
+
+    await opened.press({ key: 'all:earlier' })
+    await opened.unmount()
+    expect(await drawn($)).toMatch(/FROM EARLIER TASKS[\s\S]*bundle-audit/)
 
     const ui = await $.ui.mount(PANE)
 
     await ui.press({ key: 'caught-up' })
     await ui.unmount()
-    expect(await drawn($)).not.toMatch(/bundle-audit/)
+    expect(await drawn($)).not.toMatch(/bundle-audit|earlier/i)
   })
 })
 

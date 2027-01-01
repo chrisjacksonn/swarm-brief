@@ -80,6 +80,10 @@ function keep(agent: Agent): PastAgent {
     kept.name = agent.name
   }
 
+  if (agent.run !== undefined) {
+    kept.run = agent.run
+  }
+
   if (agent.answer !== undefined) {
     kept.answer = clip(agent.answer, ANSWER_KEPT)
   }
@@ -110,6 +114,10 @@ function keepActive(agent: Agent): PastActive {
 
   if (agent.name !== undefined) {
     kept.name = agent.name
+  }
+
+  if (agent.run !== undefined) {
+    kept.run = agent.run
   }
 
   if (agent.parentId !== undefined) {

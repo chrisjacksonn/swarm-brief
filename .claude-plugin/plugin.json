@@ -1,6 +1,6 @@
 {
   "name": "swarm-brief",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "One short brief on every subagent in the session: counts, who needs you, what looks wrong, and what finished since you last looked.",
   "author": {
     "name": "Chris Jackson",

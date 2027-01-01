@@ -16,7 +16,7 @@ import type {
   TurnEndNote,
 } from '../types'
 
-import { isActive, isEnded } from './agents'
+import { finishedAt, isActive, isEnded } from './agents'
 import { bothEnds, clean, clip, hash, inWords, resolvePath, shortPath, stable } from './text'
 
 // Finished calls kept for each agent.
@@ -32,6 +32,8 @@ const MAX_ASK = 4000
 // Past this many records the ended agents of earlier swarms are forgotten,
 // oldest first, until this many are left.
 const MAX_AGENTS = 400
+// How long the end of one workflow run and the start of the next may overlap.
+const HANDOVER_MS = 10_000
 const KEPT_AGENTS = 300
 // A call's `sig` past this length is cut to its start plus a hash of the whole.
 const MAX_SIG = 300
@@ -487,12 +489,17 @@ export function noteSpawn(t: Tracker, spawn: SpawnNote, limits: Limits, now: num
   }
 
   const known = t.agents.get(id)
-  const agent = known ?? addAgent(t, { id, state: 'running', startedAt: now }, limits, now)
+  const run = filled(spawn.run)
+  const agent = known ?? addAgent(t, { id, state: 'running', startedAt: now, ...(run !== undefined && { run }) }, limits, now)
 
   takeDetails(agent, spawn)
 
   if (spawn.isWorkflow === true) {
     agent.isWorkflow = true
+  }
+
+  if (run !== undefined) {
+    agent.run = run
   }
 
   if (spawn.isResume !== true) {
@@ -1079,11 +1086,12 @@ function readState(value: unknown): AgentState | undefined {
 /**
  * Adds a new record to the map, with nothing known yet but who it is, where
  * it stands and when it started. An active agent that arrives once the swarm
- * has been over for the idle limit opens the next swarm, so counts start over.
+ * has been over for the idle limit opens the next swarm, so counts start over,
+ * unless it is one more of a workflow run that is in the swarm already.
  */
 function addAgent(
   t: Tracker,
-  known: Pick<Agent, 'id' | 'state' | 'startedAt'>,
+  known: Pick<Agent, 'id' | 'state' | 'startedAt' | 'run'>,
   limits: Limits,
   now: number,
 ): Agent {
@@ -1104,7 +1112,9 @@ function addAgent(
     swarm: t.swarm,
   }
 
-  if (isActive(agent) && isSwarmOver(t, limits, now)) {
+  const isSameRun = agent.run !== undefined && swarmAgents(t).some(one => one.run === agent.run)
+
+  if (isActive(agent) && !isSameRun && isSwarmOver(t, limits, now)) {
     t.swarm += 1
     // Cleared here and not when the sync is done, so that a second new agent
     // of the same sync joins this swarm instead of opening one more.
@@ -1295,11 +1305,56 @@ function isSwarmOver(t: Tracker, limits: Limits, now: number): boolean {
 }
 
 /**
+ * A workflow run is a task of its own. Once all that came before the newest
+ * run is over, and was so by the time that run began, the run opens a swarm of
+ * its own, and the counts cover it alone. Runs follow each other within
+ * seconds, and one that is called off may end just after the next one began.
+ * Runs that were started together, or that overlap for longer, share a swarm.
+ */
+function leaveEarlierRuns(t: Tracker): void {
+  const agents = swarmAgents(t)
+  const begun = new Map<string, number>()
+
+  // In the order they started, so the first one seen of a run is its start.
+  for (const { run, startedAt } of agents) {
+    if (run !== undefined && !begun.has(run)) {
+      begun.set(run, startedAt)
+    }
+  }
+
+  const [newest, at] = [...begun].pop() ?? []
+
+  if (newest === undefined || at === undefined) {
+    return
+  }
+
+  const before = agents.filter(agent => agent.run !== newest && agent.startedAt < at)
+  const isOver = (agent: Agent) => !isActive(agent) && (finishedAt(agent) ?? Infinity) <= at + HANDOVER_MS
+
+  // The first of them is the earliest: that close to this run, they were started together.
+  if (before[0] === undefined || before[0].startedAt > at - HANDOVER_MS || !before.every(isOver)) {
+    return
+  }
+
+  const earlier = new Set(before)
+
+  t.swarm += 1
+
+  for (const agent of agents) {
+    if (!earlier.has(agent)) {
+      agent.swarm = t.swarm
+    }
+  }
+}
+
+/**
  * Keeps `swarmEndedAt` true to its meaning: null while an agent of the
  * current swarm is at work, else the moment the last of them was seen to end
  * or to rest. Called at the end of everything that can change a state.
  */
 function settleSwarm(t: Tracker, now: number): void {
+  leaveEarlierRuns(t)
+
   let size = 0
 
   for (const agent of t.agents.values()) {

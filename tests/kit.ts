@@ -258,7 +258,7 @@ export async function start($: Engine): Promise<void> {
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
 }
 
-type SpawnOver = { isWorkflow?: boolean; isResume?: boolean; info?: Partial<AgentInfo> }
+type SpawnOver = { isWorkflow?: boolean; run?: string; isResume?: boolean; info?: Partial<AgentInfo> }
 
 /** Starts an agent the way the engine does, or wakes one: a spawn, then the list shows it. */
 export async function spawn($: Engine, w: World, name: string, over: SpawnOver = {}): Promise<void> {
@@ -273,7 +273,7 @@ export async function spawn($: Engine, w: World, name: string, over: SpawnOver =
     background: true,
     fork: false,
     name,
-    ...(over.isWorkflow === true ? { workflow: { runId: 'wf_1', agentIndex: 1 } } : {}),
+    ...(over.isWorkflow === true ? { workflow: { runId: over.run ?? 'wf_1', agentIndex: 1 } } : {}),
     ...(over.isResume === true ? { resume: { agentId: idOf(name) } } : {}),
   })
 

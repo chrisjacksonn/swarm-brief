@@ -73,7 +73,7 @@ const LIMITS: Limits = {
 
   // The pane
   autoOpenAgents: 4, // The pane opens by itself once this many subagents are running
-  newSwarmAfterIdleMinutes: 30, // Counts start over when a swarm starts this long after the last one ended
+  newSwarmAfterIdleMinutes: 2, // Counts start over when agents start this long after the last ones ended. A new workflow always starts over
   tickSeconds: 5, // How often the mod looks at the swarm
 
   // The written part: one small-model call for the whole swarm
@@ -337,9 +337,9 @@ function isNews(problem: Problem): boolean {
   return at !== undefined && at >= memo.since
 }
 
-/** The agents the model is told of: the ones the pane is about. Of an older swarm only what is news. */
+/** The agents the model is told of: the ones the pane is about. */
 function tellable(agents: Agent[]): Agent[] {
-  return agents.filter(agent => agent.swarm === tracker.swarm || (finishedAt(agent) ?? Infinity) >= memo.since)
+  return agents.filter(agent => agent.swarm === tracker.swarm || finishedAt(agent) === undefined)
 }
 
 /** How many finished agents the model has still to be told of. What the person has dealt with is not owed. */
@@ -1543,6 +1543,7 @@ export const register: Register = on => {
             parentId: e.parentAgentId,
             cwd: e.cwd,
             isWorkflow: e.workflow !== undefined,
+            run: e.workflow?.runId,
             isResume: e.resume !== undefined,
           },
           LIMITS,

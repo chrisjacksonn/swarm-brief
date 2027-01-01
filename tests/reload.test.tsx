@@ -288,6 +288,42 @@ describe("workflow agents that end just before the reload", () => {
   })
 })
 
+describe('a workflow run that ends just after the next one began', () => {
+  test('before: the next run has the pane to itself', async ($, on) => {
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'draft-1', { isWorkflow: true, run: 'wf_1' })
+    await spawn($, w, 'draft-2', { isWorkflow: true, run: 'wf_1' })
+    await answer($, 'draft-1', 'Drafted.')
+    await w.clock.advance(5 * MINUTE)
+    await spawn($, w, 'check-1', { isWorkflow: true, run: 'wf_2' })
+    await spawn($, w, 'check-2', { isWorkflow: true, run: 'wf_2' })
+    await w.clock.advance(SECOND)
+    await answer($, 'draft-2', 'Drafted too.')
+    await w.clock.advance(5 * SECOND)
+    keep(w)
+
+    expect(await drawn($)).toMatch(/^2 agents:?\s0 done, 2 working$/m)
+    expect(await drawn($)).not.toMatch(/draft/)
+  })
+
+  test('after: it still has, and one more agent of that run joins it', async ($, on) => {
+    const w = world(on, again())
+
+    await start($)
+    await w.clock.advance(10 * SECOND)
+    expect(await drawn($)).toMatch(/^2 agents:?\s0 done, 2 working$/m)
+
+    await answer($, 'check-1', 'Checked.')
+    await answer($, 'check-2', 'Checked.')
+    await w.clock.advance(5 * MINUTE)
+    await spawn($, w, 'check-3', { isWorkflow: true, run: 'wf_2' })
+    await w.clock.advance(5 * SECOND)
+    expect(await drawn($)).toMatch(/^3 agents:?\s2 done, 1 working$/m)
+  })
+})
+
 describe('a teammate of an earlier swarm, at rest', () => {
   test('before: two new agents make the next swarm', async ($, on) => {
     const w = world(on)

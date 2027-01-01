@@ -567,13 +567,13 @@ describe('settled', () => {
     ])
   })
 
-  test('an agent of an older swarm is only there while it is news or at work', () => {
+  test('an agent of an older swarm is only there while it is at work', () => {
     const old = { swarm: 0 }
 
     expect(groups(build([named('alpha'), finished('bravo', 60, old), finished('charlie', 1, old), named('delta', old)]))).toEqual({
       look: [],
       progress: ['alpha', 'delta'],
-      settled: ['charlie'],
+      settled: [],
     })
   })
 
@@ -582,24 +582,53 @@ describe('settled', () => {
     const failed = (name: string, over: Partial<Agent> = {}) => finished(name, 60, { ...old, state: 'failed', ...over })
     const why = (...who: string[]) => ({ problems: who.map(name => problem('failed', [name], 'on an API error')) })
 
-    test('a failed agent stays once it was seen, and is not counted in the new swarm', () => {
+    const left = (brief: Brief) => namesOf(brief.earlier ?? [])
+
+    test('a failed agent stays, apart from the new swarm and out of its counts and summary', () => {
       const brief = build([named('alpha'), failed('bravo')], [], why('bravo'))
 
-      expect(groups(brief)).toEqual({ look: ['bravo'], progress: ['alpha'], settled: [] })
+      expect(groups(brief)).toEqual({ look: [], progress: ['alpha'], settled: [] })
+      expect(rows(brief.earlier ?? [])).toEqual(['bravo: failed, on an API error\u2026'])
       expect([brief.title, brief.counts]).toEqual(['1 agent', '0 done, 1 working'])
-      expect(brief.summary).toBe('Still going, but bravo needs a look.')
+      expect(brief.summary).not.toMatch(/bravo/)
+      expect(briefText(brief)).toMatch(/^1 problem left from earlier tasks: bravo$/m)
+    })
+
+    test('with nothing wrong there is no such line', () => {
+      const brief = build([named('alpha'), finished('bravo', 1, old)])
+
+      expect(brief.earlier).toBeUndefined()
+      expect(briefText(brief)).not.toMatch(/bravo|earlier/)
+    })
+
+    test('a part with a problem in both swarms is in each, with its own agents', () => {
+      const agents = [failed('attack checkout'), finished('fix checkout', 1, { state: 'failed', startedAt: NOW - 90 * MINUTE })]
+      const brief = build(agents, [], why('attack checkout', 'fix checkout'))
+
+      expect(brief.look.map(part => part.steps.map(step => step.id))).toEqual([[idOf('fix checkout')]])
+      expect(brief.earlier?.map(part => part.steps.map(step => step.id))).toEqual([[idOf('attack checkout')]])
+      expect(brief.earlier?.[0]?.key).not.toBe(brief.look[0]?.key)
+    })
+
+    test('a summary the model wrote for the swarm before is not shown for this one', () => {
+      const input = given([named('alpha'), finished('bravo', 60, old)])
+      const counts = buildBrief(input).counts
+      const memo = (of: BriefInput) => ({ written: { at: NOW - MINUTE, read: 'Bravo is done.', findings: [], counts, mark: swarmMark(of) } })
+
+      expect(buildBrief(remembering(input, memo(input))).summary).toBe('Bravo is done.')
+      expect(buildBrief(remembering(input, memo({ ...input, swarm: 0 }))).summary).not.toMatch(/Bravo/)
     })
 
     test('so does an open problem one reported', () => {
       const agents = [named('alpha'), finished('bravo', 60, old), finished('charlie', 60, old)]
       const findings = [finding(['bravo'], 'The build is broken', { isOpen: true }), finding(['charlie'], 'All good')]
 
-      expect(groups(build(agents, findings))).toEqual({ look: ['bravo'], progress: ['alpha'], settled: [] })
+      expect(left(build(agents, findings))).toEqual(['bravo'])
     })
 
     test('Caught up takes it away, and closing the pane does not', () => {
       const input = given([named('alpha'), failed('bravo')], [], why('bravo'))
-      const look = (memo: Partial<Memo>) => namesOf(buildBrief(remembering(input, memo)).look)
+      const look = (memo: Partial<Memo>) => left(buildBrief(remembering(input, memo)))
 
       expect(look({ clearedAt: NOW - MINUTE })).toEqual(['bravo'])
       expect(look({ caughtUpAt: NOW - MINUTE })).toEqual([])
@@ -610,11 +639,7 @@ describe('settled', () => {
       const redone = finished('fix checkout', 40, { ...old, startedAt: start })
       const broken = failed('build checkout')
 
-      expect(groups(build([named('alpha'), broken, redone], [], why('build checkout')))).toEqual({
-        look: [],
-        progress: ['alpha'],
-        settled: [],
-      })
+      expect(left(build([named('alpha'), broken, redone], [], why('build checkout')))).toEqual([])
 
       const reported = finished('build checkout', 60, old)
       const findings = [
@@ -622,19 +647,19 @@ describe('settled', () => {
         finding(['fix checkout'], 'The build works', { isFix: true }),
       ]
 
-      expect(groups(build([named('alpha'), reported, redone], findings))).toEqual({ look: [], progress: ['alpha'], settled: [] })
+      expect(left(build([named('alpha'), reported, redone], findings))).toEqual([])
     })
 
     test('one somebody stopped is no problem, so it goes', () => {
       const brief = build([named('alpha'), finished('bravo', 60, { ...old, state: 'killed' })])
 
-      expect([groups(brief), brief.stopped]).toEqual([{ look: [], progress: ['alpha'], settled: [] }, []])
+      expect([left(brief), brief.stopped]).toEqual([[], []])
     })
 
     test('a part is not called stopped for an agent that is no longer on show', () => {
       const brief = build([
         finished('build checkout', 60, { ...old, state: 'killed', startedAt: NOW - 90 * MINUTE }),
-        finished('attack checkout', 1, { ...old, startedAt: NOW - 80 * MINUTE }),
+        finished('attack checkout', 1, { startedAt: NOW - 80 * MINUTE }),
         named('alpha'),
       ])
 
