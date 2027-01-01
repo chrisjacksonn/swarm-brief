@@ -1060,6 +1060,42 @@ describe('since you last looked', () => {
   })
 })
 
+describe('a failure the next swarm finds', () => {
+  test('stays in the pane until Caught up, with one alert', async ($, on) => {
+    const OPEN = { command: 'swarm-brief', args: '', ...TYPED }
+    const w = world(on)
+
+    await start($)
+    await spawn($, w, 'dep-scan', 'bundle-audit')
+    finish(w, 'dep-scan')
+    finish(w, 'bundle-audit', 'failed')
+    await w.clock.advance(MINUTE)
+    await $.command.run(OPEN)
+
+    const told = w.toasts.length
+
+    // Long enough for the next agent to be a swarm of its own, and looked at twice.
+    await w.clock.advance(31 * MINUTE)
+    await spawn($, w, 'api-docs')
+    await $.command.run(OPEN)
+    await w.clock.advance(MINUTE)
+    await $.command.run(OPEN)
+
+    const pane = await drawn($)
+
+    expect(pane).toMatch(/1 agent:?\s0 done, 1 working/)
+    expect(pane).toMatch(/bundle-audit/)
+    expect(pane).not.toMatch(/dep-scan/)
+    expect(w.toasts.length).toBe(told)
+
+    const ui = await $.ui.mount(PANE)
+
+    await ui.press({ key: 'caught-up' })
+    await ui.unmount()
+    expect(await drawn($)).not.toMatch(/bundle-audit/)
+  })
+})
+
 describe('with no room for a pane', () => {
   test('each answer tells of a result once', async ($, on) => {
     const w = world(on)

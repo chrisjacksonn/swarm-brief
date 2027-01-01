@@ -82,6 +82,8 @@ type Judged = {
   troubles: Trouble[]
   /** A problem one of its agents reported that is not dealt with, whoever is on it now. */
   open?: { agent: Agent; text: string }
+  /** Those somebody stopped, and nobody took over from. */
+  calledOff: Agent[]
 }
 
 type Swarm = {
@@ -133,22 +135,11 @@ function judge(input: BriefInput): Swarm {
     const place = places.get(agent.id)
     const name = names.get(agent.id) ?? 'unnamed agent'
     const key = place?.key ?? `agent:${agent.id}`
-    const isCurrent = agent.swarm === input.swarm
 
     steps.set(agent.id, place?.step ?? '')
 
-    if (isCurrent) {
+    if (agent.swarm === input.swarm) {
       all.push(agent)
-    }
-
-    // Of an older swarm only what is still going on, or news.
-    if (
-      !isCurrent &&
-      outcome(agent) !== undefined &&
-      openAsks(agent, limits, now).length === 0 &&
-      !finishedSince(agent, memo.since)
-    ) {
-      continue
     }
 
     const part = parts.get(key) ?? {
@@ -158,6 +149,7 @@ function judge(input: BriefInput): Swarm {
       state: 'settled' as const,
       agents: [],
       troubles: [],
+      calledOff: [],
     }
 
     part.agents.push(agent)
@@ -165,16 +157,21 @@ function judge(input: BriefInput): Swarm {
   }
 
   // Judged with every agent there, since a later one may have dealt with what
-  // an earlier one reported. Only then is what the person has seen left out.
+  // an earlier one reported. Only then is what the person has seen left out: of
+  // this swarm what had ended when the pane was closed, of an older one all
+  // that is no news. What is still wrong stays, however old it is.
+  const clearedAt = memo.clearedAt ?? 0
+
   for (const [key, part] of parts) {
     decide(part, troubled, said, memo.caughtUpAt ?? 0)
     part.agents = part.agents.filter(
       agent =>
         outcome(agent) === undefined ||
-        finishedSince(agent, memo.clearedAt ?? 0) ||
+        finishedSince(agent, agent.swarm === input.swarm ? clearedAt : Math.max(clearedAt, memo.since)) ||
         part.open?.agent === agent ||
         part.troubles.some(trouble => trouble.agent === agent),
     )
+    part.state = stateOf(part)
     part.agents.forEach(agent => kept.add(agent))
 
     if (part.agents.length === 0) {
@@ -262,7 +259,7 @@ function troublesOf(input: BriefInput, names: ReadonlyMap<string, string>): Map<
 }
 
 /**
- * Whether a part needs a look, is in progress, was stopped or is settled. It
+ * What is wrong with a part, what is open on it and who was stopped. It
  * needs a look while one of its agents waits on the person or looks wrong,
  * while one ended badly and nobody took over, and while a problem one of them
  * reported is neither dealt with nor in anybody's hands. One that somebody
@@ -299,14 +296,22 @@ function decide(part: Judged, troubled: ReadonlyMap<string, Trouble[]>, said: Sa
   }
 
   part.troubles.sort((a, b) => a.rank - b.rank || a.at - b.at)
-  const isCalledOff = part.agents.some(agent => {
+  part.calledOff = part.agents.filter(agent => {
     const end = finishedAt(agent) ?? 0
 
     return isStoppedOnPurpose(agent) && end > caughtUpAt && !isTakenOver(agent, end, part.agents)
   })
+}
 
-  part.state =
-    part.troubles.length > 0 ? 'look' : atWork.length > 0 ? 'progress' : isCalledOff ? 'stopped' : 'settled'
+/** Whether a part needs a look, is in progress, was stopped or is settled, by the agents it has on show. */
+function stateOf({ agents, troubles, calledOff }: Judged): Judged['state'] {
+  return troubles.length > 0
+    ? 'look'
+    : agents.some(agent => outcome(agent) === undefined)
+      ? 'progress'
+      : agents.some(agent => calledOff.includes(agent))
+        ? 'stopped'
+        : 'settled'
 }
 
 /** True when another agent of the part began after this one ended badly, and has not ended badly itself. */
