@@ -303,7 +303,8 @@ function loop(agent: Agent, call: Call, evidence: string): Problem {
  * Clashing: two or more agents at work edited the same file, or are editing it
  * now. One that rests has handed it over. Paths are absolute, so the same file
  * in two worktrees is two different paths and never matches: that takes no
- * rule of its own. One problem per file, ordered by path.
+ * rule of its own. An agent that edited a file and then started a helper of its
+ * own on it has handed it over too. One problem per file, ordered by path.
  */
 export function clashing(agents: readonly Agent[]): Problem[] {
   // Each held path, with the agents that hold it.
@@ -320,10 +321,15 @@ export function clashing(agents: readonly Agent[]): Problem[] {
   }
 
   const problems: Problem[] = []
+  const byId = new Map(agents.map(agent => [agent.id, agent]))
 
   // A plain `sort` orders by character code, which is the same on every machine.
   for (const path of [...heldBy.keys()].sort()) {
-    const holders = heldBy.get(path) ?? []
+    const all = heldBy.get(path) ?? []
+    // Only those in the way of at least one other.
+    const holders = all.filter(one =>
+      all.some(other => other !== one && !handedOver(path, one, other, byId) && !handedOver(path, other, one, byId)),
+    )
 
     if (holders.length >= 2) {
       problems.push(clash(path, holders))
@@ -331,6 +337,38 @@ export function clashing(agents: readonly Agent[]): Problem[] {
   }
 
   return problems
+}
+
+/**
+ * True when `from` was through with the file before it started `to`, a helper
+ * of its own or a helper's helper. Editing it again after that is a clash.
+ */
+function handedOver(path: string, from: Agent, to: Agent, byId: ReadonlyMap<string, Agent>): boolean {
+  const last = from.edited[path]
+
+  return (
+    last !== undefined &&
+    last <= to.startedAt &&
+    !from.running.some(call => call.edits === path) &&
+    isUnder(to, from, byId)
+  )
+}
+
+/** True when `agent` was started by `above`, or by one that was, and so on up. */
+function isUnder(agent: Agent, above: Agent, byId: ReadonlyMap<string, Agent>): boolean {
+  const seen = new Set<string>()
+  let parentId = agent.parentId
+
+  while (parentId !== undefined && !seen.has(parentId)) {
+    if (parentId === above.id) {
+      return true
+    }
+
+    seen.add(parentId)
+    parentId = byId.get(parentId)?.parentId
+  }
+
+  return false
 }
 
 /** The absolute paths an agent has edited, or has an edit in flight on. Each one once. */

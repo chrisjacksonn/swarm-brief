@@ -848,6 +848,67 @@ describe('clashing', () => {
     expect(clashing([authFix, { ...apiDocs, state: 'idle' }])).toEqual([])
   })
 
+  describe('an agent and a helper it started', () => {
+    const START = NOW - 10 * MINUTE
+    const parent = (editedAt: number, over: Partial<Agent> = {}) =>
+      agent({ id: 'ppp111', cwd: '/repo', edited: { [file]: editedAt }, ...over })
+    const helper = (over: Partial<Agent> = {}) =>
+      agent({ id: 'hhh222', cwd: '/repo', parentId: 'ppp111', startedAt: START, edited: { [file]: NOW }, ...over })
+
+    test('a file edited before the helper started was handed over', () => {
+      expect(clashing([parent(START - MINUTE), helper()])).toEqual([])
+      expect(clashing([helper(), parent(START)])).toEqual([])
+    })
+
+    test('editing it again while the helper works is a clash', () => {
+      expect(clashing([parent(START + MINUTE), helper()])).toHaveLength(1)
+      expect(clashing([parent(START - MINUTE, { running: [inFlight(editFile)] }), helper()])).toHaveLength(1)
+    })
+
+    test('a helper of the helper counts as well, even once the one between them has ended', () => {
+      const between = agent({ id: 'mmm333', parentId: 'ppp111', startedAt: START - MINUTE, state: 'completed' })
+      const below = helper({ parentId: 'mmm333' })
+
+      expect(clashing([parent(START - 2 * MINUTE), between, below])).toEqual([])
+    })
+
+    test('two helpers on the same file clash, and the one that started them is left out', () => {
+      const other = helper({ id: 'iii444' })
+
+      expect(clashing([parent(START - MINUTE), helper(), other]).map(one => one.agentIds)).toEqual([['hhh222', 'iii444']])
+    })
+
+    test('an agent nobody here started is no helper: an earlier edit still clashes', () => {
+      expect(clashing([parent(START - MINUTE), helper({ parentId: undefined })])).toHaveLength(1)
+      expect(clashing([parent(START - MINUTE), helper({ parentId: 'zzz999' })])).toHaveLength(1)
+    })
+
+    test('two agents that name each other as parent do not hang the check', () => {
+      const one = agent({ id: 'xxx111', parentId: 'yyy222', edited: { [file]: NOW } })
+      const two = agent({ id: 'yyy222', parentId: 'xxx111', edited: { [file]: NOW } })
+
+      expect(clashing([one, two])).toHaveLength(1)
+    })
+
+    test('the same holds for what the tracker heard', () => {
+      const t = createTracker()
+      const spawn = { description: 'Fix checkout', type: 'general-purpose', prompt: '', cwd: '/repo', isWorkflow: false, isResume: false }
+      const edit = (who: string, id: string, at: number) => {
+        noteCallStart(t, who, { id, tool: 'Edit', input: { file_path: file, old_string: id, new_string: 'x' } }, at)
+        noteCallEnd(t, who, id, false, at + 1000)
+      }
+
+      noteSpawn(t, { ...spawn, agentId: 'ppp111' }, LIMITS, START - 5 * MINUTE)
+      edit('ppp111', 'e1', START - 4 * MINUTE)
+      noteSpawn(t, { ...spawn, agentId: 'hhh222', parentId: 'ppp111' }, LIMITS, START)
+      edit('hhh222', 'e2', START + MINUTE)
+      expect(clashing([...t.agents.values()])).toEqual([])
+
+      edit('ppp111', 'e3', START + 2 * MINUTE)
+      expect(clashing([...t.agents.values()])).toHaveLength(1)
+    })
+  })
+
   test('two agents that only read the file do not clash', () => {
     const read = { tool: 'Read', summary: 'read src/auth.ts' }
     const reader = agent({ id: 'aaa111', cwd: '/repo', recent: [call(read)] })

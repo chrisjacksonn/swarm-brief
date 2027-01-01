@@ -37,7 +37,7 @@ To remove it: `claude plugin uninstall swarm-brief@swarm-brief`
 - **Needs you:** a permission prompt, question or plan has waited 10 seconds.
 - **Stalled:** nothing from the agent or its model for 5 minutes, with no tool running.
 - **Looping:** the same tool call failed 3 times in a row, or was made 4 times and brought nothing new.
-- **Clashing:** two agents at work edited the same file.
+- **Clashing:** two agents at work edited the same file. Handing it to a subagent of its own is fine.
 - **Failed:** an agent failed, or went silent for good.
 
 Each brings a popup and a row above the prompt. Click the row to open that agent. Agents stopped on purpose are not flagged: they share one gray line.
